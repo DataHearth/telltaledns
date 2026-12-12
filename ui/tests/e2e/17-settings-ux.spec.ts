@@ -630,3 +630,108 @@ test('api_003 when the groups cannot be read, the group of an agent token stays 
     await dropTokens(page, name);
   }
 });
+
+// ---- #210: the audit log has a text filter
+
+const entry = (seq: number, over: Record<string, unknown>) => ({
+  seq,
+  time: '2026-12-01T10:00:00Z',
+  tsUnixSeconds: 1_796_119_200 + seq,
+  actor: 'alice',
+  actorKind: 'session',
+  action: 'user.update',
+  target: 'bob',
+  detail: {},
+  hash: 'a'.repeat(64),
+  remote: null,
+  reason: null,
+  ...over,
+});
+const NEWER = [
+  entry(5, { actor: 'alice', action: 'user.update', target: 'bob', remote: '192.0.2.10', detail: { role: { from: 'viewer', to: 'admin' } } }),
+  entry(4, { actor: 'token:grafana (owner: carol)', actorKind: 'token', action: 'token.create', target: 'grafana', remote: '198.51.100.7', reason: 'rotation due' }),
+  entry(3, { actor: 'setup-token', actorKind: 'system', action: 'auth.login', target: 'setup' }),
+  entry(2, { actor: 'dave', action: 'auth.lockout', target: 'dave', remote: '203.0.113.9' }),
+];
+const OLDER = [entry(1, { actor: 'erin', action: 'config.reload', target: 'reload', remote: '192.0.2.77' })];
+
+/** An audit log of its own: the newer page (with a cursor when `older`), then the older one, narrowed by `action` like the server does. */
+async function serveAudit(page: Page, older: boolean) {
+  const asked: string[] = [];
+  await page.route(
+    (url) => url.pathname === '/api/v1/audit',
+    (route) => {
+      const q = new URL(route.request().url()).searchParams;
+      asked.push(q.toString());
+      const prefix = q.get('action') ?? '';
+      const all = q.get('cursor') ? OLDER : NEWER;
+      const items = all.filter((e) => e.action.startsWith(prefix));
+      return route.fulfill({ json: { items, nextCursor: older && !q.get('cursor') ? 'c1' : null } });
+    },
+  );
+  return asked;
+}
+const auditRows = (page: Page) => page.locator('table.audit tbody tr');
+const filterBox = (page: Page) => page.getByRole('searchbox', { name: 'Filter audit log' });
+
+test('api_006 the audit filter narrows the loaded rows by who, address, action, target, reason and summary, and clearing restores them', async ({ page }) => {
+  await signIn(page);
+  await serveAudit(page, false);
+  await page.goto('/#/settings?tab=audit');
+  await expect(auditRows(page)).toHaveCount(4);
+  const box = filterBox(page);
+  for (const [text, rows] of [
+    ['carol', ['token.create']],
+    ['CAROL', ['token.create']],
+    ['198.51.100', ['token.create']],
+    ['rotation', ['token.create']],
+    ['viewer → admin', ['user.update']],
+    ['auth.', ['auth.login', 'auth.lockout']],
+    ['system', ['auth.login']],
+    ['grafana', ['token.create']],
+  ] as const) {
+    await box.fill(text);
+    await expect(auditRows(page), `filter "${text}"`).toHaveCount(rows.length);
+    for (const action of rows) await expect(auditRows(page).filter({ hasText: action })).toHaveCount(1);
+  }
+  await box.fill('');
+  await expect(auditRows(page)).toHaveCount(4);
+  // Nothing older to load: no note about loaded rows.
+  await box.fill('zzz');
+  await expect(page.getByText('No matching entries.')).toBeVisible();
+  await expect(page.getByText('The filter covers only the entries loaded so far.')).toHaveCount(0);
+});
+
+test('api_006 a filter that matches nothing says so, and while older entries are not loaded says the filter covers only the loaded ones', async ({ page }) => {
+  await signIn(page);
+  await serveAudit(page, true);
+  await page.goto('/#/settings?tab=audit');
+  await expect(auditRows(page)).toHaveCount(4);
+  await filterBox(page).fill('erin');
+  await expect(page.getByText('No matching entries.')).toBeVisible();
+  await expect(page.getByText('The filter covers only the entries loaded so far.')).toBeVisible();
+  // Older stays available, and loading it finds the row.
+  await page.getByRole('button', { name: 'Older', exact: true }).click();
+  await expect(auditRows(page)).toHaveCount(1);
+  await expect(auditRows(page).first()).toContainText('config.reload');
+  await expect(page.getByText('The filter covers only the entries loaded so far.')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Older', exact: true })).toHaveCount(0);
+});
+
+test('api_006 the audit action menu asks the server again and keeps the filter text', async ({ page }) => {
+  await signIn(page);
+  const asked = await serveAudit(page, false);
+  await page.goto('/#/settings?tab=audit');
+  await expect(auditRows(page)).toHaveCount(4);
+  await filterBox(page).fill('carol');
+  await expect(auditRows(page)).toHaveCount(1);
+  asked.length = 0;
+  await page.getByLabel('Action').selectOption('user.');
+  await expect.poll(() => asked.some((q) => q.includes('action=user.'))).toBe(true);
+  await expect(filterBox(page)).toHaveValue('carol');
+  await expect(page.getByText('No matching entries.')).toBeVisible();
+  await page.getByLabel('Action').selectOption('');
+  await expect(filterBox(page)).toHaveValue('carol');
+  await expect(auditRows(page)).toHaveCount(1);
+  await expect(auditRows(page).first()).toContainText('token.create');
+});

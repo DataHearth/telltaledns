@@ -433,6 +433,8 @@
   let audit = $state<S['AuditInfo'][]>([]);
   let auditCursor = $state<string | undefined>();
   let auditAction = $state('');
+  // REQ: API-006 — a text filter over the entries loaded so far (the action menu still asks the server).
+  let auditText = $state('');
   let auditError = $state<unknown>(null);
   let verified = $state<S['AuditVerify'] | null>(null);
   async function loadAudit(more = false) {
@@ -467,6 +469,11 @@
       })
       .join(' · ');
   }
+  const shownAudit = $derived.by(() => {
+    const q = auditText.trim().toLowerCase();
+    if (!q) return audit;
+    return audit.filter((e) => `${e.actor} ${e.actorKind} ${e.remote ?? ''} ${e.action} ${e.target} ${e.reason ?? ''} ${summary(e)}`.toLowerCase().includes(q));
+  });
 
   // ---- system
   let info = $state<S['SystemInfo'] | null>(null);
@@ -895,6 +902,7 @@
       <div class="card-head">
         <h2>{t('Audit log')}<HelpButton id="audit-log" /></h2>
         <div class="row">
+          <input class="small" type="search" placeholder={t('Filter')} bind:value={auditText} aria-label={t('Filter audit log')} />
           <span class="pill-field bare">
             <select aria-label={t('Action')} bind:value={auditAction} onchange={() => loadAudit()}>
               <option value="">{t('All changes')}</option>
@@ -923,11 +931,15 @@
       {#if audit.length === 0}
         <p class="empty">{t('No entries.')}</p>
       {:else}
+        {#if auditText.trim() && auditCursor}<p class="muted small">{t('The filter covers only the entries loaded so far.')}</p>{/if}
+        {#if shownAudit.length === 0}
+          <p class="empty">{t('No matching entries.')}</p>
+        {:else}
         <div class="table-wrap">
           <table class="audit">
             <thead><tr><th class="num">#</th><th>{t('When')}</th><th>{t('Who')}</th><th>{t('What')}</th><th>{t('Details')}</th></tr></thead>
             <tbody>
-              {#each audit as e (e.seq)}
+              {#each shownAudit as e (e.seq)}
                 <tr>
                   <td class="num muted">{e.seq}</td>
                   <td class="small nowrap" title={e.time}>{dateTime(e.tsUnixSeconds)}</td>
@@ -945,6 +957,7 @@
             </tbody>
           </table>
         </div>
+        {/if}
         {#if auditCursor}
           <div class="row foot"><span class="spacer"></span><button onclick={() => loadAudit(true)}>{t('Older')}</button></div>
         {/if}

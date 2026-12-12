@@ -6203,7 +6203,7 @@ fn reverse_dns_impact(cfg: &telltale_config::Config, set: bool) -> String {
             shown.push(format!("{} more", r.networks.len() - 5));
         }
         format!(
-            "Devices without another name are named from reverse DNS as they are shown, if their address is in {} (never ::, 0.0.0.0 or a multicast address); no other address is looked up.",
+            "Devices without another name are named from reverse DNS as they are shown, if their address is in {} (never ::, 0.0.0.0 or a multicast address); no other address is looked up. Each lookup is a PTR question for the address: a local name or a route for its reverse zone answers it, otherwise it goes to the default upstreams (a private address is answered only by a local name or a route while [special] private_ptr_nxdomain is on).",
             shown.join(", ")
         )
     };
@@ -9659,6 +9659,9 @@ mod ratelimit_tests {
         // The plan says which addresses are looked up.
         let said = reverse_dns_impact(&on.merged, true);
         assert!(said.contains("10.20.0.0/16, fd00::/8"), "{said}");
+        // ...and what a lookup is and where it goes.
+        assert!(said.contains("PTR question"), "{said}");
+        assert!(said.contains("default upstreams"), "{said}");
         let mut none = on.merged.clone();
         none.reverse_dns.networks.clear();
         assert!(reverse_dns_impact(&none, true).contains("No address"));

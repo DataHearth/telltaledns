@@ -375,4 +375,18 @@ mod tests {
         let spaced = Duration::from_millis(14 * 1000 / RATE);
         assert!(start.elapsed() >= spaced, "{:?}", start.elapsed());
     }
+
+    /// REQ: API-015 — the numbers the documentation states, as literals: the other tests compare
+    /// with the constants, so they would not notice one of them being changed.
+    #[test]
+    fn api_015_the_documented_numbers() {
+        assert_eq!(RATE, 20);
+        assert_eq!(QUEUE, 4096);
+        assert_eq!(MAX_ENTRIES, 10_000);
+        assert_eq!(SWEEP, Duration::from_secs(60));
+        assert_eq!(NAME_MAX, 253);
+        assert_eq!(MIN_KEEP, Duration::from_secs(3600));
+        assert_eq!(MAX_KEEP, Duration::from_hours(24));
+        assert_eq!(RETRY, Duration::from_secs(300));
+    }
 }

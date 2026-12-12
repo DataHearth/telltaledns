@@ -1335,21 +1335,15 @@ test('api_013 api_005 a pack that reads one word draws every page with live data
   await shows();
   await expect(s.page.locator('ol.tl a.dom', { hasText: /^a\.b\.example$/ })).toHaveCount(2);
   await expect(s.page.getByTestId('chart-markers').first().locator('button.mk').first()).toBeAttached();
-  await s.page.goto('/#/?view=legacy');
-  await s.page.reload();
-  await shows();
-  await expect(s.page.locator('ol.bars').first().locator('a.name')).toHaveText(['a.b.example', 'a.b.example']);
-  await expect(s.page.locator('ol.bars').nth(1).locator('a.name')).toHaveText(['ads.b.example', 'ads.b.example']);
-  await expect(s.page.getByTestId('chart-markers').first().locator('button.mk').first()).toBeAttached();
   await s.page.goto('/#/cache');
   await shows();
   await expect(s.page.getByTestId('cache-node').locator('h2')).toHaveText(['home', 'home']);
   await s.page.goto('/#/settings?tab=account');
   await expect(s.page.getByRole('heading', { level: 1 })).toHaveText(WORD);
-  // Every route of the app (its list of pages), the previous dashboard and the wall, once each.
+  // Every route of the app (its list of pages) and the wall, once each.
   const routes = [...readFileSync(join(UI, 'src/App.svelte'), 'utf8').matchAll(/\{ path: '(\/[^']*)'/g)].map((m) => m[1]);
   expect(routes.length, 'the app lists its pages').toBeGreaterThan(15);
-  for (const path of [...routes, '/?view=legacy', '/wall']) {
+  for (const path of [...routes, '/wall']) {
     await s.page.goto(`/#${path}`);
     await shows();
     await s.page.waitForTimeout(600);

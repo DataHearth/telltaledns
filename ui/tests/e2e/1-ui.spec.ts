@@ -114,28 +114,36 @@ test('dashboard shows traffic and top blocked names', async () => {
   await expect(heading('Upstreams')).toHaveCount(0);
 });
 
-// REQ: API-005 (ADR-157) — the previous dashboard is one address away: `#/?view=legacy` shows it
-// and the choice is remembered in this browser; `#/?view=new` (its quiet link) goes back. Nothing
-// else in the UI points at it.
-test('api_005 the previous dashboard is reachable and remembered', async () => {
+// REQ: API-005 (ADR-274) — the dashboard has one version. The address of the earlier one
+// (`#/?view=legacy`, or `#/?view=new`) shows it, with no link to another, and a choice an earlier
+// build stored in this browser (`dashboard.view`) is cleared when the page loads.
+test('api_005 the dashboard has one version: the old address shows it and a stored choice is cleared', async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
+  const stored = () => page.evaluate(() => localStorage.getItem('dashboard.view'));
+  const one = async (what: string) => {
+    await expect(page.getByTestId('dashboard-chart'), what).toBeVisible();
+    await expect(page.getByTestId('dashboard-new-link'), what).toHaveCount(0);
+    await expect(page.getByText('Switch to the new dashboard'), what).toHaveCount(0);
+  };
+  // A browser that kept the earlier build's choice: the page loads the one dashboard and clears the key.
+  await page.goto('/#/queries');
+  await page.evaluate(() => localStorage.setItem('dashboard.view', 'legacy'));
+  expect(await stored()).toBe('legacy');
   await page.goto('/#/');
-  await expect(page.getByTestId('dashboard-chart')).toBeVisible();
-  await expect(page.getByTestId('dashboard-new-link')).toHaveCount(0);
-  await page.goto('/#/?view=legacy');
-  // The old page: its own chart card, no new chart.
-  await expect(page.getByRole('heading', { name: 'Queries by status' })).toBeVisible();
-  await expect(page.getByTestId('dashboard-chart')).toHaveCount(0);
-  // Remembered: away and back without the parameter.
+  await page.reload();
+  await one('a stored choice');
+  await expect.poll(stored, { message: 'the stored choice is cleared' }).toBeNull();
+  // The old addresses, each loaded afresh: the same dashboard, and nothing is stored again.
+  for (const view of ['legacy', 'new']) {
+    await page.goto(`/#/?view=${view}`);
+    await page.reload();
+    await one(`?view=${view}`);
+    expect(await stored(), `?view=${view} stores nothing`).toBeNull();
+  }
+  // Away and back without the parameter: still the one dashboard.
   await page.goto('/#/queries');
   await page.goto('/#/');
-  await expect(page.getByRole('heading', { name: 'Queries by status' })).toBeVisible();
-  // And back to the new one.
-  await page.getByTestId('dashboard-new-link').click();
-  await expect(page.getByTestId('dashboard-chart')).toBeVisible();
-  await page.goto('/#/queries');
-  await page.goto('/#/');
-  await expect(page.getByTestId('dashboard-chart')).toBeVisible();
+  await one('back without the parameter');
 });
 
 // REQ: OBS-026 — the traffic map: the real queries above (ads.e2e.test blocked, nas.e2e.test
@@ -385,10 +393,18 @@ test('obs_004 top clients split by status; the top lists follow the range', asyn
 // becomes a time, the range's sums one bucket's counts). Each keeps its width, so on a narrow
 // screen the legend doesn't rewrap and move the plot under the cursor.
 test('chart legend keeps its place while hovering', async () => {
-  // This legend is the shared Chart's (the previous dashboard, the Cache page); the new
-  // dashboard's chart has a legend of its own that doesn't change on hover (ADR-157).
-  await page.goto('/#/?view=legacy');
-  const card = page.locator('section.card.chart', { hasText: 'Queries by status' });
+  // This legend is the shared Chart's (the Cache page's charts); the dashboard's chart has a
+  // legend of its own that doesn't change on hover (ADR-157). Four nodes, a series each, give the
+  // legend enough items to wrap on a phone.
+  const end = Math.floor(Date.now() / 1000 / 15) * 15;
+  const stat = (node: string, k: number) => ({
+    answeredPercent: 80, bytes: 1e6, entries: 100, evictions: 0, hitPercent: 70, hits: 900, inserts: 500, misses: 100, node, prefetches: 0, staleServed: 0, uncacheable: 0, settings: null, sizing: null, warmStart: null,
+    history: Array.from({ length: 241 }, (_, i) => ({ answeredPercent: 55 + 8 * k + (i % 9), at: new Date((end - (240 - i) * 15) * 1000).toISOString(), bytes: 1e6, entries: 100, evictions: 0, hitPercent: 50 + 8 * k + (i % 7), lookups: 40 + 10 * k + (i % 13), prefetches: 0, staleServed: 0 })),
+  });
+  const nodes = ['pi', 'homelab-primary', 'homelab-pod-2', 'attic-resolver'];
+  await page.route('**/api/v1/cache/stats', (r) => r.fulfill({ json: { items: nodes.map(stat) } }));
+  await page.goto('/#/cache');
+  const card = page.locator('section.card.chart', { hasText: 'Answered from the cache' });
   const over = card.locator('.u-over');
   const layout = () =>
     card.evaluate((c) => {
@@ -413,9 +429,7 @@ test('chart legend keeps its place while hovering', async () => {
   }
   await page.mouse.move(0, 0);
   await page.setViewportSize({ width: 1280, height: 800 });
-  // The choice of the previous dashboard is remembered: put the new one back for the tests after.
-  await page.goto('/#/?view=new');
-  await expect(page.getByTestId('dashboard-chart')).toBeVisible();
+  await page.unroute('**/api/v1/cache/stats');
 });
 
 // REQ: OBS-016 — the dashboard's Service level card (Advanced view only): the server's

@@ -577,9 +577,9 @@ test('api_012 pseudo locale leaves no literal text: service level, latency heatm
   await page.route('**/api/v1/stats/flow?**', (r) => r.fulfill({ json: FLOW }));
   await signIn(page);
   const drawn = () => page.evaluate(() => (window as unknown as { __i18aCanvas: string[] }).__i18aCanvas.length);
-  await open(page, '/?view=legacy', '[data-testid="slo-card"]');
+  await open(page, '/', '[data-testid="slo-card"]');
   await expect(page.getByTestId('slo-availability')).toBeVisible();
-  expect(await leftovers(page), 'the tiles with a change, and the service level card').toEqual([]);
+  expect(await leftovers(page), 'the numbers with a change, and the service level card').toEqual([]);
   const before = await drawn();
   await page.getByTestId('time-heatmap-tab').click();
   await expect(page.getByTestId('exemplar').first()).toBeVisible();
@@ -624,16 +624,14 @@ test('api_012 the service-level sentence is written by the ui for the two known 
   await signIn(page);
   const availability = pseudo("answers that aren't SERVFAIL");
   const latency = pseudo('answers sent within {ms} ms').replace('{ms}', '50');
-  for (const view of ['legacy', 'new']) {
-    await open(page, `/?view=${view}`, '[data-testid="slo-card"]');
-    const card = page.getByTestId('slo-card');
-    await expect(card.getByTestId('slo-availability'), view).toContainText(availability);
-    await expect(card.getByTestId('slo-availability'), view).not.toContainText('every answer except SERVFAIL');
-    await expect(card.getByTestId('slo-latency'), view).toContainText(latency);
-    await expect(card.getByTestId('slo-latency'), view).not.toContainText('every answer that was quick enough');
-    await expect(card.getByTestId('slo-custom-slo'), view).toContainText(CUSTOM_MEANS);
-    if (view === 'legacy') expect(await leftovers(page), 'the card with the sentence written by the UI').toEqual([]);
-  }
+  await open(page, '/', '[data-testid="slo-card"]');
+  const card = page.getByTestId('slo-card');
+  await expect(card.getByTestId('slo-availability')).toContainText(availability);
+  await expect(card.getByTestId('slo-availability')).not.toContainText('every answer except SERVFAIL');
+  await expect(card.getByTestId('slo-latency')).toContainText(latency);
+  await expect(card.getByTestId('slo-latency')).not.toContainText('every answer that was quick enough');
+  await expect(card.getByTestId('slo-custom-slo')).toContainText(CUSTOM_MEANS);
+  expect(await leftovers(page), 'the card with the sentence written by the UI').toEqual([]);
   await clean(page, sent);
 });
 
@@ -867,7 +865,7 @@ test('api_012 pseudo text never reaches a request or storage: the shared forms',
   expect(sent.some((s) => s.startsWith('PUT ') && s.includes('/api/v1/clients/')) || !(await form.count()), 'a device was saved').toBe(true);
 });
 
-// A1e: what the dashboards, the query log, the traffic map, the rhythm heatmap, the flow, Analyze,
+// A1e: what the dashboard, the query log, the traffic map, the rhythm heatmap, the flow, Analyze,
 // Explain and the anomalies show only with data a one-node test server does not have (a cluster,
 // groups, partial answers, a query log of every status, a heatmap of days, a flow that folds, a long
 // query's answers, a finding of every kind).
@@ -897,7 +895,7 @@ const DASH_TOP: Record<string, unknown[]> = {
 };
 const UPSTREAMS = { items: [{ id: 1, name: 'quad9', breaker: 'closed', requests: 600, latencyEwmaMs: 21, failures: 0 }, { id: 2, name: 'cloudflare', breaker: 'open', requests: 200, latencyEwmaMs: 48, failures: 12 }] };
 
-test('api_012 pseudo locale leaves no literal text: both dashboards, with a cluster, groups, partial answers and no data', async ({ page }) => {
+test('api_012 pseudo locale leaves no literal text: the dashboard, with a cluster, groups, partial answers and no data', async ({ page }) => {
   const sent = await watch(page);
   await page.addInitScript(() => localStorage.setItem('telltale.mode.admin', 'advanced'));
   type Phase = 'full' | 'partial' | 'empty' | 'error';
@@ -928,6 +926,7 @@ test('api_012 pseudo locale leaves no literal text: both dashboards, with a clus
   await expect(page.getByTestId('slo-availability')).toBeVisible();
   await expect(page.locator('table.times tbody tr').first()).toBeVisible();
   await expect(page.getByTestId('devices-by-type')).toBeVisible();
+  await expect(page.getByTestId('client-split').first()).toBeVisible();
   await expect(nodes).toBeVisible();
   expect(await leftovers(page), 'the dashboard, advanced: service level, where time goes, upstreams, lists, clients by type').toEqual([]);
   await nodes.selectOption('site:k8s');
@@ -938,9 +937,6 @@ test('api_012 pseudo locale leaves no literal text: both dashboards, with a clus
   await page.getByTestId('time-heatmap-tab').click();
   await expect(page.getByTestId('latency-heatmap')).toBeVisible();
   expect(await leftovers(page), 'another node chosen, internal names, the latency heatmap').toEqual([]);
-  await open(page, '/?view=legacy', '[data-testid="slo-card"]');
-  await expect(page.getByTestId('client-split').first()).toBeVisible();
-  expect(await leftovers(page), 'the previous dashboard, advanced').toEqual([]);
   const states: [Phase, string, string][] = [
     ['partial', '.notice.warn', 'partial answers'],
     ['empty', '.empty', 'no data'],
@@ -948,12 +944,10 @@ test('api_012 pseudo locale leaves no literal text: both dashboards, with a clus
   ];
   for (const [p, ready, what] of states) {
     phase = p;
-    for (const hash of ['/?view=legacy', '/?view=new']) {
-      await open(page, hash, '[data-testid="stat-queries"], .kpis');
-      await page.reload();
-      await expect(page.locator(ready).first()).toBeVisible();
-      expect(await leftovers(page), `${hash}: ${what}`).toEqual([]);
-    }
+    await open(page, '/', '[data-testid="stat-queries"]');
+    await page.reload();
+    await expect(page.locator(ready).first()).toBeVisible();
+    expect(await leftovers(page), `the dashboard: ${what}`).toEqual([]);
   }
   await clean(page, sent);
 });

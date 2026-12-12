@@ -577,3 +577,56 @@ test('obs_035 Revoke on a wall display asks twice, and arming another display di
     for (const d of items.filter((x) => x.name.startsWith(name))) await page.request.delete(`/api/v1/displays/${encodeURIComponent(d.id)}`, { headers: { 'x-csrf-token': csrf } });
   }
 });
+
+// ---- #209: the group of an agent token is chosen from the groups there are
+
+test('api_003 the group of an agent token is chosen from the groups of the page, and All groups sends none', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=tokens');
+  const name = uniq('ux-menu');
+  try {
+    await page.getByLabel('Kind').selectOption('agent');
+    const group = page.getByRole('combobox', { name: 'Group' });
+    await expect(group).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Group' })).toHaveCount(0);
+    const options = await group.locator('option').allTextContents();
+    expect(options[0]).toBe('All groups');
+    expect(options).toContain('lab');
+    await group.selectOption('lab');
+    const sent = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/tokens');
+    await createTokenInPage(page, `${name}-lab`);
+    expect((await sent).postDataJSON().group).toBe('lab');
+    await expect(rowOf(page, `${name}-lab`)).toContainText('group lab');
+    // All groups: the request has no group, and the row none.
+    await group.selectOption({ label: 'All groups' });
+    const sentAll = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/tokens');
+    await createTokenInPage(page, `${name}-all`);
+    expect((await sentAll).postDataJSON()).not.toHaveProperty('group');
+    await expect(rowOf(page, `${name}-all`)).toBeVisible();
+    await expect(rowOf(page, `${name}-all`)).not.toContainText('group');
+  } finally {
+    await dropTokens(page, name);
+  }
+});
+
+// A control: this is what the page does today, and what it keeps doing when the groups cannot be read.
+test('api_003 when the groups cannot be read, the group of an agent token stays a text box', async ({ page }) => {
+  await signIn(page);
+  await page.route(
+    (url) => url.pathname === '/api/v1/groups',
+    (route) => route.fulfill({ status: 403, json: { code: 'forbidden', detail: 'not for this role', status: 403 } }),
+  );
+  await page.goto('/#/settings?tab=tokens');
+  const name = uniq('ux-text');
+  try {
+    await page.getByLabel('Kind').selectOption('agent');
+    const box = page.getByRole('textbox', { name: 'Group' });
+    await expect(box).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Group' })).toHaveCount(0);
+    await box.fill('kids');
+    await createTokenInPage(page, name);
+    await expect(rowOf(page, name)).toContainText('group kids');
+  } finally {
+    await dropTokens(page, name);
+  }
+});

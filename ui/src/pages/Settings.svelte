@@ -291,6 +291,19 @@
   ];
   let tokenScopes = $state<string[]>(['analytics:read', 'config:read']);
   let tokenGroup = $state('');
+  // REQ: API-003 — the group of an agent token is chosen from the groups of this server (the first time the kind
+  // is agent); where they cannot be read it stays a text box.
+  let groupNames = $state<string[] | null>(null);
+  $effect(() => {
+    if (tab !== 'tokens' || tokenKind !== 'agent' || groupNames) return;
+    api
+      .groups()
+      .then((g) => {
+        groupNames = g.items.map((x) => x.name);
+        if (!groupNames.includes(tokenGroup)) tokenGroup = '';
+      })
+      .catch(() => {});
+  });
   let newToken = $state('');
   let tokenError = $state<unknown>(null);
   async function loadTokens() {
@@ -710,7 +723,15 @@
             <label><input type="checkbox" value={id} bind:group={tokenScopes} /> {label} <code class="small" translate="no">{id}</code></label>
           {/each}
           <label>{t('Only this group\'s devices and queries (optional):')}
-            <input aria-label={t('Group')} placeholder={t('e.g. kids')} bind:value={tokenGroup} /></label>
+            {#if groupNames}
+              <select aria-label={t('Group')} bind:value={tokenGroup}>
+                <option value="">{t('All groups')}</option>
+                {#each groupNames as g (g)}<option value={g} translate="no">{g}</option>{/each}
+              </select>
+            {:else}
+              <input aria-label={t('Group')} placeholder={t('e.g. kids')} bind:value={tokenGroup} />
+            {/if}
+          </label>
           <p class="muted small">
             <T ctx="settings" msg={'Agents must give a reason for every change, are limited to 120 requests a minute, show as <agentname/> in the audit log, and stop at once with <agentsoff/>.'} {agentname} {agentsoff} />
           </p>

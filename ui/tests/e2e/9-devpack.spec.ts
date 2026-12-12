@@ -227,8 +227,9 @@ test('api_013 an english session loads no pack code and makes no pack request', 
   await expect(banner(s.page)).toHaveCount(0);
   // For the size measurement: what an English reader downloads.
   console.log(`DVP_EAGER ${JSON.stringify([...new Set(assets)].sort())}`);
-  // Exactly the entry chunk, its stylesheet and the brand icons: no lazy script or stylesheet, no template.
-  expect([...new Set(assets)].map((p) => p.replace(/-[\w-]+\.(js|css)$/, '-*.$1')).sort()).toEqual(['/assets/brands-*.js', '/assets/index-*.css', '/assets/index-*.js']);
+  // Exactly the entry chunk, the build's one stylesheet (`cssCodeSplit: false`: the lazy chunks carry none) and the brand
+  // icons: no lazy script, no template.
+  expect([...new Set(assets)].map((p) => p.replace(/-[\w-]+\.(js|css)$/, '-*.$1')).sort()).toEqual(['/assets/brands-*.js', '/assets/index-*.js', '/assets/style-*.css']);
   expect(await kept(s.page)).toBeNull();
   await done(s);
 });

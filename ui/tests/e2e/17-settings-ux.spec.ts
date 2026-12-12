@@ -112,3 +112,110 @@ test('api_005 no page marks a link class="button", a class the stylesheet has no
   walk(join(UI, 'src'));
   expect(found).toEqual([]);
 });
+
+// ---- #204: a copy says so
+
+const uniq = (p: string) => `${p}-${Date.now().toString(36)}`;
+const csrfOf = async (page: Page) => ((await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string);
+/** One round trip to the page: what it has already sent or drawn has been reported when this returns. */
+const settle = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+
+async function dropTokens(page: Page, prefix: string) {
+  const csrf = await csrfOf(page);
+  const items = ((await (await page.request.get('/api/v1/tokens')).json()).items ?? []) as { id: string; name: string }[];
+  for (const t of items.filter((x) => x.name.startsWith(prefix))) await page.request.delete(`/api/v1/tokens/${t.id}`, { headers: { 'x-csrf-token': csrf } });
+}
+async function createTokenInPage(page: Page, name: string) {
+  await page.getByLabel('Token name').fill(name);
+  await page.getByRole('button', { name: 'Create token' }).click();
+}
+
+/** The page's answers for setting up two-factor: a secret, and ten recovery codes when the code is sent. */
+const CODES = Array.from({ length: 10 }, (_, i) => `rc${String(i).padStart(2, '0')}-abcd-${1000 + i}`);
+async function twoFactorStubs(page: Page) {
+  await page.route(
+    (url) => url.pathname === '/api/v1/auth/totp/setup',
+    (route) => route.fulfill({ json: { secretBase32: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://totp/TelltaleDNS:admin?secret=JBSWY3DPEHPK3PXP' } }),
+  );
+  await page.route(
+    (url) => url.pathname === '/api/v1/auth/totp/enable',
+    (route) => route.fulfill({ json: { codes: CODES } }),
+  );
+}
+async function showRecoveryCodes(page: Page) {
+  await twoFactorStubs(page);
+  await page.goto('/#/settings?tab=account');
+  await page.getByRole('button', { name: 'Set up two-factor sign-in' }).click();
+  await page.getByPlaceholder('123456').fill('123456');
+  await page.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await expect(page.getByText('Save these recovery codes now.')).toBeVisible();
+}
+
+test('api_003 Copy on a new API token says Copied, goes back to Copy, and the clipboard holds the token', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await signIn(page);
+  await page.goto('/#/settings?tab=tokens');
+  const name = uniq('ux-copy');
+  try {
+    await createTokenInPage(page, name);
+    const notice = page.locator('.new-token');
+    const token = ((await notice.locator('code.token').textContent()) ?? '').trim();
+    expect(token).toMatch(/^tt_/);
+    await notice.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect(notice.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(token);
+    // About two seconds later it reads Copy again.
+    await expect(notice.getByRole('button', { name: 'Copy', exact: true })).toBeVisible({ timeout: 10_000 });
+    // And the next token starts with Copy, however recent the copy was.
+    await notice.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect(notice.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+    await createTokenInPage(page, `${name}-b`);
+    await expect(page.locator('.new-token').getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+    await expect(page.locator('.new-token').getByRole('button', { name: 'Copied', exact: true })).toHaveCount(0);
+  } finally {
+    await dropTokens(page, name);
+  }
+});
+
+test('api_003 Copy codes copies the recovery codes one per line, and says Copied', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await signIn(page);
+  await showRecoveryCodes(page);
+  const notice = page.locator('.notice.warn', { hasText: 'Save these recovery codes now.' });
+  await expect(notice.locator('ul.codes li')).toHaveCount(10);
+  await notice.getByRole('button', { name: 'Copy codes', exact: true }).click();
+  await expect(notice.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text.split('\n')).toEqual(CODES);
+  await expect(notice.getByRole('button', { name: 'Copy codes', exact: true })).toBeVisible({ timeout: 10_000 });
+});
+
+for (const how of ['the page has no clipboard', 'the clipboard refuses the text'] as const) {
+  test(`api_003 when ${how}, neither Copy button says Copied`, async ({ page }) => {
+    await page.addInitScript((mode) => {
+      const value = mode === 'none' ? undefined : { writeText: () => Promise.reject(new DOMException('refused', 'NotAllowedError')), readText: () => Promise.resolve('') };
+      Object.defineProperty(navigator, 'clipboard', { value, configurable: true });
+    }, how === 'the page has no clipboard' ? 'none' : 'refused');
+    await signIn(page);
+    await showRecoveryCodes(page);
+    const notice = page.locator('.notice.warn', { hasText: 'Save these recovery codes now.' });
+    await notice.getByRole('button', { name: 'Copy codes', exact: true }).click();
+    await settle(page);
+    await expect(page.getByRole('button', { name: 'Copied' })).toHaveCount(0);
+    // The codes stay on the page to copy by hand.
+    await expect(notice.locator('ul.codes li')).toHaveCount(10);
+
+    const name = uniq('ux-noclip');
+    try {
+      await page.goto('/#/settings?tab=tokens');
+      await createTokenInPage(page, name);
+      const token = page.locator('.new-token');
+      await token.getByRole('button', { name: 'Copy', exact: true }).click();
+      await settle(page);
+      await expect(page.getByRole('button', { name: 'Copied' })).toHaveCount(0);
+      await expect(token.locator('code.token')).toContainText('tt_');
+    } finally {
+      await dropTokens(page, name);
+    }
+  });
+}

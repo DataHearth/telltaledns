@@ -21,6 +21,7 @@
   import SettingsTransferStub from '../lib/components/SettingsTransferStub.svelte';
   import { tr } from '../lib/i18n';
   import T from '../lib/i18n/T.svelte';
+  import { useCopied } from '../lib/ui-helpers.svelte';
   const { t, tn } = tr('settings');
 
   // The words of the table rows below, read once here (never at module level, never per row).
@@ -204,6 +205,9 @@
     }
   }
 
+  // REQ: API-003 — a copy says "Copied" for about two seconds, and only when the clipboard took the text.
+  const copied = { token: useCopied(), codes: useCopied() };
+
   let totp = $state<S['TotpSetup'] | null>(null);
   let totpCode = $state('');
   let recovery = $state<string[]>([]);
@@ -222,6 +226,7 @@
     totpError = null;
     try {
       recovery = (await api.totpEnable(totpCode)).codes;
+      copied.codes.reset();
       totp = null;
       totpCode = '';
       await refreshSession();
@@ -297,6 +302,7 @@
             },
       );
       newToken = made.token;
+      copied.token.reset();
       tokenName = '';
       await loadTokens();
     } catch (err) {
@@ -310,13 +316,6 @@
       await loadTokens();
     } catch (err) {
       tokenError = err;
-    }
-  }
-  async function copy(text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // Clipboard needs HTTPS or localhost; the token stays visible to copy by hand.
     }
   }
 
@@ -596,6 +595,7 @@
           <div class="notice warn">
             <T ctx="settings" msg={"<strong>Save these recovery codes now.</strong> Each works once if you lose your phone; they won't be shown again."} {strong} />
             <ul class="codes mono" translate="no">{#each recovery as c (c)}<li>{c}</li>{/each}</ul>
+            <div class="foot"><button onclick={() => copied.codes.copy(recovery.join('\n'))}>{copied.codes.on ? t('Copied') : t('Copy codes')}</button></div>
           </div>
         {/if}
         {#if session.user.totpEnabled}
@@ -707,7 +707,7 @@
           <strong>{t('Copy the token now; it won\'t be shown again.')}</strong>
           <div class="row">
             <code class="token" translate="no">{newToken}</code>
-            <button onclick={() => copy(newToken)}>{t('Copy')}</button>
+            <button onclick={() => copied.token.copy(newToken)}>{copied.token.on ? t('Copied') : t('Copy')}</button>
             <button onclick={() => testInExplorer(newToken)} data-testid="test-token-in-explorer">{t('Test in explorer')}</button>
             <button class="link" onclick={() => (newToken = '')}>{t('Done')}</button>
           </div>

@@ -122,7 +122,7 @@ curl -s -b jar -H "X-CSRF-Token: $CSRF" -H 'content-type: application/json' \
         <li>Open <b>Settings → Account</b> and choose <b>Set up two-factor sign-in</b>.</li>
         <li>Add the account to your authenticator app: on a phone, open the link in the app, or type in the key shown.</li>
         <li>Enter the 6-digit code the app shows and choose <b>Turn on</b>.</li>
-        <li><b>Save the ten recovery codes now.</b> Each works once if you lose your phone, and they aren't shown again.</li>
+        <li><b>Save the ten recovery codes now.</b> Each works once if you lose your phone, and they aren't shown again. <b>Copy codes</b> puts the ten on the clipboard, one per line, and says <b>Copied</b> for a moment.</li>
       </ol>
       <p class="muted">To turn it off, enter your password and choose <b>Turn off two-factor</b>. When signing in without your phone, choose <b>Use a recovery code instead</b>.</p>
     </div>
@@ -238,7 +238,7 @@ role = "viewer"</code></pre></li>
       <ol class="guide">
         <li>Open <b>Settings → API tokens</b>.</li>
         <li>Give the token a name (for example <code>grafana</code>), pick <b>for my scripts</b>, a scope, and when it expires.</li>
-        <li>Choose <b>Create token</b> and copy it now; it won't be shown again. Click <b>Test in explorer</b> (or open <b>API explorer</b> below the table) to try endpoints from the browser with your session or that token. <b>Revoke</b> it from the same table at any time.</li>
+        <li>Choose <b>Create token</b> and copy it now; it won't be shown again. <b>Copy</b> puts it on the clipboard and says <b>Copied</b> for a moment (on a page that is neither HTTPS nor localhost the browser may refuse, and the button stays <b>Copy</b>). Click <b>Test in explorer</b> (or open <b>API explorer</b> below the table) to try endpoints from the browser with your session or that token. <b>Revoke</b> it from the same table at any time.</li>
       </ol>
     </div>
     <div class="panel" id="tokens-api"><h3>API / CLI</h3>

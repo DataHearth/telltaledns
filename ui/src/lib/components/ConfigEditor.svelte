@@ -70,6 +70,7 @@
     singleton = false,
     role,
     note,
+    caption,
     status,
     omit = [],
     notice = null,
@@ -96,6 +97,8 @@
     role?: 'operator' | 'admin';
     /** A sentence about the draft, under the fields (CLU-013: who gets a change first). */
     note?: (values: Record<string, unknown>) => string;
+    /** A paragraph at the bottom of the card that says what it is for (REQ: API-005: inside the card, not below it). */
+    caption?: Snippet;
     /** A badge on a row from what the server says of the entry (T8.2, ADR-181: "key saved"). */
     status?: (e: S['ConfigEntry']) => { text: string; cls: string } | null;
     /** Keys of an entry the body never sends back (T8.2, ADR-181: a router's key files; the
@@ -387,6 +390,7 @@
       {@render extraTab.content()}
     </div>
   {/if}
+  {#if caption}<p class="muted small caption">{@render caption()}</p>{/if}
 </section>
 
 {#if editing}
@@ -525,6 +529,9 @@
 {/if}
 
 <style>
+  .caption {
+    margin: 10px 0 0;
+  }
   .head {
     display: flex;
     justify-content: space-between;

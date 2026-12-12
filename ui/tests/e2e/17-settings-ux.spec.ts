@@ -735,3 +735,53 @@ test('api_006 the audit action menu asks the server again and keeps the filter t
   await expect(auditRows(page)).toHaveCount(1);
   await expect(auditRows(page).first()).toContainText('token.create');
 });
+
+// ---- #206: a caption is inside the card it explains
+
+const CAPTIONS = [
+  ['ratelimit', 'One client is one address'],
+  ['exclusions', 'Their queries are still answered'],
+  ['reverse_dns', 'A device with no other name is named by its PTR record'],
+  ['simulate', 'A simulation replays the query log'],
+] as const;
+
+test('api_005 each caption of Query handling sits inside its card, and the gap between cards is the page gap', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=queries');
+  for (const [kind, phrase] of CAPTIONS) await expect(page.getByTestId(`editor-${kind}`).getByText(phrase)).toBeVisible();
+  const gaps = await page.locator('#tabpanel').evaluate((panel) => {
+    const gap = parseFloat(getComputedStyle(panel).rowGap);
+    const cards = [...panel.children].filter((e) => e.matches('section.card'));
+    const between = cards.slice(1).map((c, i) => Math.round(c.getBoundingClientRect().top - cards[i].getBoundingClientRect().bottom));
+    return { gap, between, children: [...panel.children].map((e) => e.localName) };
+  });
+  expect(gaps.between.length).toBeGreaterThanOrEqual(4);
+  for (const g of gaps.between) expect(Math.abs(g - gaps.gap), `the cards ${JSON.stringify(gaps)}`).toBeLessThanOrEqual(1);
+  // Nothing stands between the cards but the page gap: the tab holds cards only.
+  expect(gaps.children.filter((n) => n !== 'section')).toEqual([]);
+});
+
+test('api_005 the help buttons in the captions of Kept out of the log and Device names still open their topics', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=queries');
+  const exclusions = page.getByTestId('editor-exclusions');
+  await exclusions.locator('p', { hasText: 'Their queries are still answered' }).locator('[data-help="exclusions"]').click();
+  await expect(page.getByTestId('help-panel')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('help-panel')).toHaveCount(0);
+  const reverse = page.getByTestId('editor-reverse_dns');
+  await reverse.locator('p', { hasText: 'A device with no other name' }).locator('[data-help="reverse-dns"]').click();
+  await expect(page.getByTestId('help-panel')).toBeVisible();
+});
+
+test('clu_013 the note about staged rollouts sits inside the Staged rollouts card', async ({ page }) => {
+  await signIn(page);
+  await page.route(
+    (url) => url.pathname === '/api/v1/cluster',
+    (route) => route.fulfill({ json: { enabled: true, nodes: [] } }),
+  );
+  await page.goto('/#/settings?tab=cluster');
+  const card = page.getByTestId('editor-rollout');
+  await expect(card).toBeVisible();
+  await expect(card.getByText('A change to these settings reaches every node at once')).toBeVisible();
+});

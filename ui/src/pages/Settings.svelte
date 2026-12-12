@@ -975,10 +975,11 @@
           return c.length
             ? tn('{n} canary entry; bake {secs} s', '{n} canary entries; bake {secs} s', c.length, { n: c.length, secs: String(d.bake_secs ?? 300) })
             : t('off: changes reach every node at once');
-        }} />
-      <p class="muted small">
-        {t('A change to these settings reaches every node at once (it\'s never staged itself). The Cluster page shows the version baking, the guard\'s readings, and the versions you can pin back to.')}
-      </p>
+        }}>
+        {#snippet caption()}
+          {t('A change to these settings reaches every node at once (it\'s never staged itself). The Cluster page shows the version baking, the guard\'s readings, and the versions you can pin back to.')}
+        {/snippet}
+      </ConfigEditor>
     {/if}
   {:else if tab === 'system'}
     <div class="grid-2 sys-grid">
@@ -1189,10 +1190,11 @@
     </section>
     <!-- REQ: DNS-014 (review 01 q1) — the per-client rate limit, adjustable here and in the config file. -->
     <ConfigEditor kind="ratelimit" path="ratelimit" singleton title={t('Rate limit')} noun={t('rate limit')} fields={rateLimitFields}
-      summary={(d) => (d.enabled === false ? t('off') : t('{queries} queries per {secs} s per client, then {action}', { queries: String(d.queries), secs: String(d.window_secs), action: String(d.action) }))} />
-    <p class="muted small">
-      {t('One client is one address (IPv6: one /64). A router or proxy that forwards for a whole network looks like one client: add it to "Never limited", or raise the number. A change applies at once and every client\'s count starts over.')}
-    </p>
+      summary={(d) => (d.enabled === false ? t('off') : t('{queries} queries per {secs} s per client, then {action}', { queries: String(d.queries), secs: String(d.window_secs), action: String(d.action) }))}>
+      {#snippet caption()}
+        {t('One client is one address (IPv6: one /64). A router or proxy that forwards for a whole network looks like one client: add it to "Never limited", or raise the number. A change applies at once and every client\'s count starts over.')}
+      {/snippet}
+    </ConfigEditor>
     <!-- REQ: OBS-022 (T12.1) — names and devices kept out of the query log and analytics. -->
     <ConfigEditor kind="exclusions" path="exclusions" singleton title={t('Kept out of the log')} noun={t('exclusions')} fields={exclusionFields}
       summary={(d) => {
@@ -1201,10 +1203,11 @@
         return d.enabled === false
           ? t('off: {names} names, {devices} devices', { names: n('names'), devices: n('clients') })
           : t('{names} names, {devices} devices', { names: n('names'), devices: n('clients') });
-      }} />
-    <p class="muted small">
-      <T ctx="settings" msg={'Their queries are still answered and still counted in <metrics/>, but left out of the query log, the live view, the dashboard and top lists, anomalies, and exports, on every node. Queries logged before stay.'} {metrics} /><HelpButton id="exclusions" />
-    </p>
+      }}>
+      {#snippet caption()}
+        <T ctx="settings" msg={'Their queries are still answered and still counted in <metrics/>, but left out of the query log, the live view, the dashboard and top lists, anomalies, and exports, on every node. Queries logged before stay.'} {metrics} /><HelpButton id="exclusions" />
+      {/snippet}
+    </ConfigEditor>
     <!-- REQ: API-015 (T48.1) — device names from reverse DNS. -->
     <ConfigEditor kind="reverse_dns" path="reverse-dns" singleton title={t('Device names from reverse DNS')} noun={t('reverse-DNS settings')} fields={reverseDnsFields}
       help="reverse-dns"
@@ -1212,10 +1215,11 @@
         const n = Array.isArray(d.networks) ? (d.networks as unknown[]).length : 0;
         if (d.enabled !== true) return t('off');
         return n === 0 ? t('on: no networks') : tn('on: {n} network', 'on: {n} networks', n, { n });
-      }} />
-    <p class="muted small">
-      {t('A device with no other name is named by its PTR record, a moment after it is first shown.')}<HelpButton id="reverse-dns" />
-    </p>
+      }}>
+      {#snippet caption()}
+        {t('A device with no other name is named by its PTR record, a moment after it is first shown.')}<HelpButton id="reverse-dns" />
+      {/snippet}
+    </ConfigEditor>
     <!-- REQ: OBS-024 (T13.1) — change simulation's switches and bounds. -->
     <ConfigEditor kind="simulate" path="simulate-settings" singleton title={t('Change simulation')} noun={t('simulation settings')} fields={simulateFields}
       help="simulate"
@@ -1224,10 +1228,11 @@
           ? t('off')
           : d.plans_by_default
             ? t("on, {window} by default; agents' plans always simulate", { window: String(d.default_window ?? '24h') })
-            : t("on, {window} by default; agents' plans simulate when asked", { window: String(d.default_window ?? '24h') })} />
-    <p class="muted small">
-      {t('A simulation replays the query log with and without a change and shows what would have been answered differently. It never touches DNS answers and runs at background priority; at query-log privacy level 1 or above names can\'t be replayed.')}
-    </p>
+            : t("on, {window} by default; agents' plans simulate when asked", { window: String(d.default_window ?? '24h') })}>
+      {#snippet caption()}
+        {t('A simulation replays the query log with and without a change and shows what would have been answered differently. It never touches DNS answers and runs at background priority; at query-log privacy level 1 or above names can\'t be replayed.')}
+      {/snippet}
+    </ConfigEditor>
   {:else if tab === 'backup' && can('admin')}
     <!-- REQ: API-007 (T6.7) — moved here from the System tab. -->
     <!-- REQ: API-014 (T47.3) — the two apart, and the export and import card below the backup. -->

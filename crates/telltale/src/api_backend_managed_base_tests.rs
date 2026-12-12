@@ -838,6 +838,15 @@ fn every_kind() -> Vec<Case> {
             in_effect: |c| c.simulate.max_secs == 30,
         },
         Case {
+            what: "reverse-DNS settings",
+            write: Write::Managed(
+                ManagedKind::ReverseDns,
+                "default",
+                json!({ "enabled": true, "networks": ["192.168.0.0/24"] }),
+            ),
+            in_effect: |c| c.reverse_dns.enabled && c.reverse_dns.networks.len() == 1,
+        },
+        Case {
             what: "rollout settings",
             write: Write::Managed(ManagedKind::Rollout, "default", json!({ "bake_secs": 120 })),
             in_effect: |c| c.cluster.rollout.bake_secs == 120,
@@ -902,6 +911,7 @@ async fn api_002_an_accepted_plan_never_falls_back() {
             crate::managed::RATELIMIT,
             crate::managed::EXCLUSIONS,
             crate::managed::SIMULATE,
+            crate::managed::REVERSE_DNS,
             crate::managed::ROLLOUT,
         ];
         let before: Vec<Vec<String>> = kinds.iter().map(|k| n.stored(k)).collect();

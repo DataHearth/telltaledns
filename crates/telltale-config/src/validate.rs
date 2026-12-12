@@ -81,6 +81,10 @@ pub(crate) fn validate(cfg: &Config, errors: &mut Vec<ConfigError>, files: bool)
     zones(cfg, &mut r);
     otlp(cfg, &mut r);
     exclusions(cfg, &mut r);
+    // REQ: API-015 — at most 1,000 networks, so the check of each shown device stays cheap.
+    if cfg.reverse_dns.networks.len() > 1000 {
+        r.err("reverse_dns.networks", "at most 1,000");
+    }
     simulate(cfg, &mut r);
     identify(cfg, &mut r);
     kubernetes(cfg, &mut r);

@@ -643,6 +643,7 @@ fn api_014_every_managed_kind_is_exported_or_excluded() {
         (ManagedKind::RateLimit, Later),
         (ManagedKind::Exclusions, Later),
         (ManagedKind::Simulate, Later),
+        (ManagedKind::ReverseDns, Later),
         (ManagedKind::KubernetesMap, Later),
         (ManagedKind::Router, Never),
         (ManagedKind::Rollout, Never),

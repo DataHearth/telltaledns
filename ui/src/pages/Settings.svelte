@@ -1190,7 +1190,7 @@
       <p>
         <T ctx="settings" msg={'One file with your settings, users and API tokens, the devices and names you added here, the audit log, and statistics history. Restore it on a new machine with <restorecmd/>.'} {restorecmd} />
       </p>
-      <p><a class="button" href="/api/v1/backup" download>{t('Download a backup')}</a></p>
+      <p><a class="btn" href="/api/v1/backup" download>{t('Download a backup')}</a></p>
       <p class="muted small">
         <T ctx="settings" msg={"It holds password hashes, so keep it private. The query log isn't included; for that, run <createcmd/> on the server."} {createcmd} />
       </p>

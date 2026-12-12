@@ -318,6 +318,10 @@ button:hover,
   background: var(--surface-2);
   text-decoration: none;
 }
+/* REQ: API-007 — a link drawn as a button is a box of its own, so it has the height of the buttons beside it. */
+a.btn {
+  display: inline-block;
+}
 button.primary {
   background: var(--accent);
   border-color: var(--accent);

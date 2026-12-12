@@ -964,7 +964,7 @@
                     {t('Binary response ready to download ({bytes} bytes).', { bytes: num(resp.sizeBytes) })}
                   </p>
                   {#if resp.downloadUrl}
-                    <a class="button" href={resp.downloadUrl} download={resp.downloadName}>
+                    <a class="btn" href={resp.downloadUrl} download={resp.downloadName}>
                       {t('Download {name}', { name: resp.downloadName ?? 'file' })}
                     </a>
                   {/if}

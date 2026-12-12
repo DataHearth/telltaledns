@@ -556,6 +556,7 @@ mod tests {
             assert_eq!(p.filtering, filtering);
             assert!(p.dnssec && !p.ecs);
             assert_eq!(p.params, Vec::<String>::new());
+            assert_eq!(p.homepage, "https://joindns4.eu/for-public");
             let expected = [
                 format!("udp://86.54.11.{first}"),
                 format!("udp://86.54.11.{second}"),
@@ -568,6 +569,11 @@ mod tests {
             assert_eq!(urls(p), expected_refs, "{id}");
             let all = p.expand(&ExpandOptions::default()).unwrap();
             assert!(all.skipped.is_empty(), "{id}: {:?}", all.skipped);
+            // The names on the certificate are the host names themselves: no pinned server name.
+            assert!(
+                all.upstream.iter().all(|u| u.tls_server_name.is_none()),
+                "{id}"
+            );
             let config = all.to_toml().unwrap();
             let loaded = telltale_config::Loader::new()
                 .toml_str("preset.toml", config.clone())

@@ -344,6 +344,8 @@ endpoint = [
 # DNSSEC validation is documented in the public resolver terms of use, section 5.
 # ECS is not documented; false follows the catalog's conservative convention.
 # Court-ordered blocks apply to every variant, including unfiltered.
+# The provider's terms make the free service for individuals in a personal capacity and exclude
+# enterprises and connectivity providers (sections 1 and 2); its page says rate limiting is in place.
 # The filtering enum has no combined family + ads value; the name records both.
 
 [[preset]]

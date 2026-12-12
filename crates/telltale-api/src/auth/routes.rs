@@ -573,6 +573,12 @@ pub struct Me {
     pub role: Role,
     pub totp_enabled: bool,
     pub allow_basic_api: bool,
+    // REQ: API-004 (ADR-034)
+    /// The sign-in provider of an account made by a provider sign-in (absent for an account of
+    /// this server). Such an account has no local password or two-factor sign-in: they are
+    /// managed at the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_provider: Option<String>,
     /// Unused recovery codes (when TOTP is on).
     pub recovery_codes_left: u64,
     /// How this request authenticated: `session`, `token`, or `basic`.
@@ -822,8 +828,10 @@ pub struct CreateUser {
 pub struct UpdateUser {
     pub role: Option<Role>,
     pub disabled: Option<bool>,
+    /// Turning it on is refused (409) for an account made by a provider sign-in.
     pub allow_basic_api: Option<bool>,
-    /// Set a new password (ends the user's sessions).
+    /// Set a new password (ends the user's sessions). Refused (409) for an account made by a
+    /// provider sign-in.
     pub password: Option<String>,
     /// Turn off the user's TOTP (if they lost their device).
     pub reset_totp: Option<bool>,
@@ -860,6 +868,23 @@ fn user_info(u: &User) -> UserInfo {
     }
 }
 
+/// What a refused change to an account made by a provider sign-in says.
+const MANAGED_THERE: &str = "its password and two-factor sign-in are managed there";
+
+/// REQ: API-004, API-003 (ADR-034) — an account made by a provider sign-in has no local password
+/// or two-factor sign-in of its own: the provider manages them. `Err` (409) for such an account,
+/// naming the provider its account already shows; `Ok` for an account of this server.
+fn provider_account(u: &User, detail: &str, hint: &str) -> Result<(), Problem> {
+    match &u.oidc_provider {
+        Some(p) => Err(Problem::new(
+            Code::Conflict,
+            format!("this account signs in with {p}; {detail}"),
+        )
+        .hint(hint)),
+        None => Ok(()),
+    }
+}
+
 fn me(auth: &Auth, u: &User, p: Option<&Principal>) -> Result<Me, Problem> {
     Ok(Me {
         id: u.id,
@@ -867,6 +892,7 @@ fn me(auth: &Auth, u: &User, p: Option<&Principal>) -> Result<Me, Problem> {
         role: p.map_or_else(|| Role::parse(&u.role).unwrap_or(Role::Viewer), |p| p.role),
         totp_enabled: u.totp_enabled,
         allow_basic_api: u.allow_basic_api,
+        oidc_provider: u.oidc_provider.clone(),
         recovery_codes_left: auth
             .state()
             .recovery_codes_left(u.id)
@@ -1693,7 +1719,8 @@ pub(crate) async fn oidc_callback(
 /// Who am I.
 ///
 /// The signed-in user: role (capped by a token's scope), two-factor state, unused recovery
-/// codes, and how this request authenticated.
+/// codes, how this request authenticated, and `oidcProvider` for an account made by a provider
+/// sign-in.
 #[utoipa::path(get, path = "/api/v1/auth/me", tag = "auth", responses((status = 200, body = Me, description = "The result.")))]
 pub(crate) async fn get_me(
     State(auth): State<AuthState>,
@@ -1710,8 +1737,11 @@ pub(crate) async fn get_me(
 /// Change my password.
 ///
 /// Needs the current password. Ends every other session of this user. Needs a signed-in session: API tokens and Basic credentials get 403.
+/// An account made by a provider sign-in has no local password: its password is managed at the
+/// provider, and the answer is 409.
 #[utoipa::path(post, path = "/api/v1/auth/password", tag = "auth", request_body = PasswordChange,
-    responses((status = 204, description = "Changed."), (status = 401, body = Problem, description = "Not signed in, or the credentials are wrong.")))]
+    responses((status = 204, description = "Changed."), (status = 401, body = Problem, description = "Not signed in, or the credentials are wrong."),
+        (status = 409, body = Problem, description = "Conflicts with the current state: problem+json says what to change.")))]
 pub(crate) async fn change_password(
     State(auth): State<AuthState>,
     headers: HeaderMap,
@@ -1725,8 +1755,15 @@ pub(crate) async fn change_password(
     Auth::require_session(&p)?;
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {
-        super::valid_password(&r.new_password)?;
         let u = auth.active_user(p.user_id)?;
+        // REQ: API-004 (ADR-034) — before the password is checked, so the refusal is not counted
+        // as a failed sign-in.
+        provider_account(
+            &u,
+            MANAGED_THERE,
+            "Change your password at your sign-in provider.",
+        )?;
+        super::valid_password(&r.new_password)?;
         auth.check_own_password(&u, &r.current_password, now())
             .map_err(|e| match e.code {
                 Code::Unauthorized => {
@@ -1757,6 +1794,8 @@ pub(crate) async fn change_password(
 ///
 /// Returns a new TOTP secret (base32 and an `otpauth://` URL for a QR code). Nothing is
 /// enforced until POST /auth/totp/enable confirms a code from the app. Needs a signed-in session: API tokens and Basic credentials get 403.
+/// An account made by a provider sign-in has no two-factor sign-in here: it is managed at the
+/// provider, and the answer is 409.
 #[utoipa::path(post, path = "/api/v1/auth/totp/setup", tag = "auth",
     responses((status = 200, body = TotpSetup, description = "The result."), (status = 409, body = Problem, description = "Conflicts with the current state: problem+json says what to change.")))]
 pub(crate) async fn totp_setup(
@@ -1769,6 +1808,12 @@ pub(crate) async fn totp_setup(
     Auth::require_session(&p)?;
     blocking(move || {
         let u = auth.active_user(p.user_id)?;
+        // REQ: API-004 (ADR-034) — before a secret is stored.
+        provider_account(
+            &u,
+            MANAGED_THERE,
+            "Set up two-factor sign-in at your sign-in provider.",
+        )?;
         if u.totp_enabled {
             return Err(
                 Problem::new(Code::Conflict, "two-factor sign-in is already on")
@@ -1791,8 +1836,11 @@ pub(crate) async fn totp_setup(
 ///
 /// Confirms a current code from the app enrolled with POST /auth/totp/setup, turns
 /// enforcement on, and returns ten single-use recovery codes (shown only now). Needs a signed-in session: API tokens and Basic credentials get 403.
+/// An account made by a provider sign-in has no two-factor sign-in here: it is managed at the
+/// provider, and the answer is 409.
 #[utoipa::path(post, path = "/api/v1/auth/totp/enable", tag = "auth", request_body = TotpCode,
-    responses((status = 200, body = RecoveryCodes, description = "The result."), (status = 401, body = Problem, description = "Not signed in, or the credentials are wrong.")))]
+    responses((status = 200, body = RecoveryCodes, description = "The result."), (status = 401, body = Problem, description = "Not signed in, or the credentials are wrong."),
+        (status = 409, body = Problem, description = "Conflicts with the current state: problem+json says what to change.")))]
 pub(crate) async fn totp_enable(
     State(auth): State<AuthState>,
     headers: HeaderMap,
@@ -1807,6 +1855,11 @@ pub(crate) async fn totp_enable(
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {
         let u = auth.active_user(p.user_id)?;
+        provider_account(
+            &u,
+            MANAGED_THERE,
+            "Turn on two-factor sign-in at your sign-in provider.",
+        )?;
         let Some(secret) = u.totp_secret.as_deref().filter(|_| !u.totp_enabled) else {
             return Err(Problem::new(Code::Conflict, "no enrollment in progress")
                 .hint("Call POST /auth/totp/setup first."));
@@ -1836,8 +1889,12 @@ pub(crate) async fn totp_enable(
 /// Turn off two-factor sign-in.
 ///
 /// Needs the current password. Removes the TOTP secret and the unused recovery codes. Needs a signed-in session: API tokens and Basic credentials get 403.
+/// An account made by a provider sign-in has no local password and no two-factor sign-in here: the
+/// answer is 409 (an administrator can clear a two-factor sign-in with `resetTotp` on
+/// `PATCH /users/{id}`).
 #[utoipa::path(post, path = "/api/v1/auth/totp/disable", tag = "auth", request_body = PasswordConfirm,
-    responses((status = 204, description = "Off."), (status = 401, body = Problem, description = "Not signed in, or the credentials are wrong.")))]
+    responses((status = 204, description = "Off."), (status = 401, body = Problem, description = "Not signed in, or the credentials are wrong."),
+        (status = 409, body = Problem, description = "Conflicts with the current state: problem+json says what to change.")))]
 pub(crate) async fn totp_disable(
     State(auth): State<AuthState>,
     headers: HeaderMap,
@@ -1852,6 +1909,12 @@ pub(crate) async fn totp_disable(
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {
         let u = auth.active_user(p.user_id)?;
+        // REQ: API-004 (ADR-034) — before the password is checked (and counted if it is wrong).
+        provider_account(
+            &u,
+            MANAGED_THERE,
+            "Turn it off at your sign-in provider; an administrator can reset it.",
+        )?;
         auth.check_own_password(&u, &r.password, now())?;
         auth.state().set_totp(u.id, None, false).map_err(db)?;
         auth.state().set_recovery_codes(u.id, &[]).map_err(db)?;
@@ -2203,7 +2266,9 @@ pub(crate) async fn create_user(
 /// Change a user (admin).
 ///
 /// Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.
-/// The last enabled admin can't be demoted or disabled.
+/// The last enabled admin can't be demoted or disabled. An account made by a provider sign-in has
+/// no local password: a new password, or turning HTTP Basic on, is refused with 409 (the rest, and
+/// a TOTP reset, are allowed).
 /// Needs a signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(patch, path = "/api/v1/users/{id}", tag = "auth", request_body = UpdateUser,
     params(("id" = i64, Path, description = "User ID")),
@@ -2229,6 +2294,22 @@ pub(crate) async fn update_user(
             .user(id)
             .map_err(db)?
             .ok_or_else(|| Problem::not_found(format!("no user {id}")))?;
+        // REQ: API-004, API-003 (ADR-034) — a provider account has no local password: none is set
+        // here and HTTP Basic (which needs one) is not turned on. Before anything is changed.
+        if r.password.is_some() {
+            provider_account(
+                &u,
+                "its password is managed there",
+                "Its password is changed at the provider.",
+            )?;
+        }
+        if r.allow_basic_api == Some(true) {
+            provider_account(
+                &u,
+                "it has no local password, so HTTP Basic can't be used",
+                "HTTP Basic needs a password of this server, and this account has none.",
+            )?;
+        }
         let was_admin = u.role == "admin" && !u.disabled;
         let stays_admin = r.role.map_or(u.role == "admin", |x| x == Role::Admin)
             && !r.disabled.unwrap_or(u.disabled);

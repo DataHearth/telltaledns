@@ -519,7 +519,8 @@ export interface paths {
         /**
          * Who am I.
          * @description The signed-in user: role (capped by a token's scope), two-factor state, unused recovery
-         *     codes, and how this request authenticated.
+         *     codes, how this request authenticated, and `oidcProvider` for an account made by a provider
+         *     sign-in.
          */
         get: operations["get_me"];
         put?: never;
@@ -587,6 +588,8 @@ export interface paths {
         /**
          * Change my password.
          * @description Needs the current password. Ends every other session of this user. Needs a signed-in session: API tokens and Basic credentials get 403.
+         *     An account made by a provider sign-in has no local password: its password is managed at the
+         *     provider, and the answer is 409.
          */
         post: operations["change_password"];
         delete?: never;
@@ -650,6 +653,9 @@ export interface paths {
         /**
          * Turn off two-factor sign-in.
          * @description Needs the current password. Removes the TOTP secret and the unused recovery codes. Needs a signed-in session: API tokens and Basic credentials get 403.
+         *     An account made by a provider sign-in has no local password and no two-factor sign-in here: the
+         *     answer is 409 (an administrator can clear a two-factor sign-in with `resetTotp` on
+         *     `PATCH /users/{id}`).
          */
         post: operations["totp_disable"];
         delete?: never;
@@ -671,6 +677,8 @@ export interface paths {
          * Turn on two-factor sign-in.
          * @description Confirms a current code from the app enrolled with POST /auth/totp/setup, turns
          *     enforcement on, and returns ten single-use recovery codes (shown only now). Needs a signed-in session: API tokens and Basic credentials get 403.
+         *     An account made by a provider sign-in has no two-factor sign-in here: it is managed at the
+         *     provider, and the answer is 409.
          */
         post: operations["totp_enable"];
         delete?: never;
@@ -692,6 +700,8 @@ export interface paths {
          * Start two-factor enrollment.
          * @description Returns a new TOTP secret (base32 and an `otpauth://` URL for a QR code). Nothing is
          *     enforced until POST /auth/totp/enable confirms a code from the app. Needs a signed-in session: API tokens and Basic credentials get 403.
+         *     An account made by a provider sign-in has no two-factor sign-in here: it is managed at the
+         *     provider, and the answer is 409.
          */
         post: operations["totp_setup"];
         delete?: never;
@@ -3404,7 +3414,9 @@ export interface paths {
         /**
          * Change a user (admin).
          * @description Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.
-         *     The last enabled admin can't be demoted or disabled.
+         *     The last enabled admin can't be demoted or disabled. An account made by a provider sign-in has
+         *     no local password: a new password, or turning HTTP Basic on, is refused with 409 (the rest, and
+         *     a TOTP reset, are allowed).
          *     Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         patch: operations["update_user"];
@@ -7533,6 +7545,12 @@ export interface components {
             /** Format: int64 */
             id: number;
             /**
+             * @description The sign-in provider of an account made by a provider sign-in (absent for an account of
+             *     this server). Such an account has no local password or two-factor sign-in: they are
+             *     managed at the provider.
+             */
+            oidcProvider?: string | null;
+            /**
              * Format: int64
              * @description Unused recovery codes (when TOTP is on).
              */
@@ -9622,9 +9640,13 @@ export interface components {
             state: string;
         };
         UpdateUser: {
+            /** @description Turning it on is refused (409) for an account made by a provider sign-in. */
             allowBasicApi?: boolean | null;
             disabled?: boolean | null;
-            /** @description Set a new password (ends the user's sessions). */
+            /**
+             * @description Set a new password (ends the user's sessions). Refused (409) for an account made by a
+             *     provider sign-in.
+             */
             password?: string | null;
             /** @description Turn off the user's TOTP (if they lost their device). */
             resetTotp?: boolean | null;
@@ -11226,6 +11248,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Conflicts with the current state: problem+json says what to change. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     setup: {
@@ -11319,6 +11350,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Conflicts with the current state: problem+json says what to change. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     totp_enable: {
@@ -11345,6 +11385,15 @@ export interface operations {
             };
             /** @description Not signed in, or the credentials are wrong. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflicts with the current state: problem+json says what to change. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

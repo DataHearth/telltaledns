@@ -29,6 +29,9 @@ use tower::ServiceExt;
 use super::{Fetch, McpOAuth, Oidc, OidcSettings, ProviderSettings};
 use crate::auth::{Auth, Role, Settings};
 
+// REQ: API-004 (ADR-034) — what a provider account has no local credential for.
+mod account;
+
 const ISSUER: &str = "https://idp.test";
 const PEM: &str = include_str!("test-key.pem");
 

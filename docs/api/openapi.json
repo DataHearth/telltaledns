@@ -1486,7 +1486,7 @@
           "auth"
         ],
         "summary": "Who am I.",
-        "description": "The signed-in user: role (capped by a token's scope), two-factor state, unused recovery\ncodes, and how this request authenticated.",
+        "description": "The signed-in user: role (capped by a token's scope), two-factor state, unused recovery\ncodes, how this request authenticated, and `oidcProvider` for an account made by a provider\nsign-in.",
         "operationId": "get_me",
         "responses": {
           "200": {
@@ -1635,7 +1635,7 @@
           "auth"
         ],
         "summary": "Change my password.",
-        "description": "Needs the current password. Ends every other session of this user. Needs a signed-in session: API tokens and Basic credentials get 403.",
+        "description": "Needs the current password. Ends every other session of this user. Needs a signed-in session: API tokens and Basic credentials get 403.\nAn account made by a provider sign-in has no local password: its password is managed at the\nprovider, and the answer is 409.",
         "operationId": "change_password",
         "requestBody": {
           "content": {
@@ -1653,6 +1653,16 @@
           },
           "401": {
             "description": "Not signed in, or the credentials are wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state: problem+json says what to change.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1744,7 +1754,7 @@
           "auth"
         ],
         "summary": "Turn off two-factor sign-in.",
-        "description": "Needs the current password. Removes the TOTP secret and the unused recovery codes. Needs a signed-in session: API tokens and Basic credentials get 403.",
+        "description": "Needs the current password. Removes the TOTP secret and the unused recovery codes. Needs a signed-in session: API tokens and Basic credentials get 403.\nAn account made by a provider sign-in has no local password and no two-factor sign-in here: the\nanswer is 409 (an administrator can clear a two-factor sign-in with `resetTotp` on\n`PATCH /users/{id}`).",
         "operationId": "totp_disable",
         "requestBody": {
           "content": {
@@ -1769,6 +1779,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflicts with the current state: problem+json says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -1779,7 +1799,7 @@
           "auth"
         ],
         "summary": "Turn on two-factor sign-in.",
-        "description": "Confirms a current code from the app enrolled with POST /auth/totp/setup, turns\nenforcement on, and returns ten single-use recovery codes (shown only now). Needs a signed-in session: API tokens and Basic credentials get 403.",
+        "description": "Confirms a current code from the app enrolled with POST /auth/totp/setup, turns\nenforcement on, and returns ten single-use recovery codes (shown only now). Needs a signed-in session: API tokens and Basic credentials get 403.\nAn account made by a provider sign-in has no two-factor sign-in here: it is managed at the\nprovider, and the answer is 409.",
         "operationId": "totp_enable",
         "requestBody": {
           "content": {
@@ -1811,6 +1831,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflicts with the current state: problem+json says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -1821,7 +1851,7 @@
           "auth"
         ],
         "summary": "Start two-factor enrollment.",
-        "description": "Returns a new TOTP secret (base32 and an `otpauth://` URL for a QR code). Nothing is\nenforced until POST /auth/totp/enable confirms a code from the app. Needs a signed-in session: API tokens and Basic credentials get 403.",
+        "description": "Returns a new TOTP secret (base32 and an `otpauth://` URL for a QR code). Nothing is\nenforced until POST /auth/totp/enable confirms a code from the app. Needs a signed-in session: API tokens and Basic credentials get 403.\nAn account made by a provider sign-in has no two-factor sign-in here: it is managed at the\nprovider, and the answer is 409.",
         "operationId": "totp_setup",
         "responses": {
           "200": {
@@ -10278,7 +10308,7 @@
           "auth"
         ],
         "summary": "Change a user (admin).",
-        "description": "Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.\nThe last enabled admin can't be demoted or disabled.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
+        "description": "Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.\nThe last enabled admin can't be demoted or disabled. An account made by a provider sign-in has\nno local password: a new password, or turning HTTP Basic on, is refused with 409 (the rest, and\na TOTP reset, are allowed).\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "update_user",
         "parameters": [
           {
@@ -19938,6 +19968,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "oidcProvider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sign-in provider of an account made by a provider sign-in (absent for an account of\nthis server). Such an account has no local password or two-factor sign-in: they are\nmanaged at the provider."
+          },
           "recoveryCodesLeft": {
             "type": "integer",
             "format": "int64",
@@ -24387,7 +24424,8 @@
             "type": [
               "boolean",
               "null"
-            ]
+            ],
+            "description": "Turning it on is refused (409) for an account made by a provider sign-in."
           },
           "disabled": {
             "type": [
@@ -24400,7 +24438,7 @@
               "string",
               "null"
             ],
-            "description": "Set a new password (ends the user's sessions)."
+            "description": "Set a new password (ends the user's sessions). Refused (409) for an account made by a\nprovider sign-in."
           },
           "resetTotp": {
             "type": [

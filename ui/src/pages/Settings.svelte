@@ -835,6 +835,7 @@
                     <option value="operator">{words.operator}</option>
                     <option value="admin">{words.admin}</option>
                   </select>
+                  {#if u.oidcProvider}<div class="muted small">{t('set by {provider} when they sign in', { provider: u.oidcProvider })}</div>{/if}
                 </td>
                 <td>
                   {#if u.totpEnabled}<span class="badge ok">{words.on}</span> <button class="link small" onclick={() => patchUser(u, { resetTotp: true })}>{words.reset}</button>{:else}<span class="muted">{#if u.oidcProvider}–<span class="sr-only">{words.off}</span>{:else}{words.off}{/if}</span>{/if}

@@ -785,3 +785,41 @@ test('clu_013 the note about staged rollouts sits inside the Staged rollouts car
   await expect(card).toBeVisible();
   await expect(card.getByText('A change to these settings reaches every node at once')).toBeVisible();
 });
+
+// ---- #208: a provider account's role says who sets it
+
+const userRow = (over: Record<string, unknown>) => ({ createdUnixSeconds: 1, disabled: false, role: 'viewer', totpEnabled: false, allowBasicApi: false, ...over });
+
+test('api_004 Settings Users says a provider account\'s role is set by its provider when it signs in, and the selector still works', async ({ page }) => {
+  await signIn(page);
+  await page.route(
+    (url) => url.pathname === '/api/v1/users',
+    async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const res = await route.fetch();
+      const body = await res.json();
+      await route.fulfill({ response: res, json: { ...body, items: [...body.items, userRow({ id: 9001, username: 'prov-ana', oidcProvider: 'kc' })] } });
+    },
+  );
+  const patched: string[] = [];
+  await page.route(
+    (url) => url.pathname === '/api/v1/users/9001',
+    (route) => {
+      patched.push(route.request().postData() ?? '');
+      return route.fulfill({ json: userRow({ id: 9001, username: 'prov-ana', oidcProvider: 'kc', role: 'operator' }) });
+    },
+  );
+  await page.goto('/#/settings?tab=users');
+  const row = (name: string) => page.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+  await expect(row('prov-ana')).toBeVisible();
+  await expect(row('prov-ana').getByText('set by kc when they sign in')).toBeVisible();
+  // A local account's row has no such line, and there is one line on the page.
+  await expect(page.locator('tr', { has: page.locator('strong', { hasText: /^admin$/ }) }).first().getByText('when they sign in')).toHaveCount(0);
+  await expect(page.getByText('when they sign in')).toHaveCount(1);
+  // The selector is not disabled: a change is sent.
+  const role = page.getByLabel('Role of prov-ana');
+  await expect(role).toBeEnabled();
+  await role.selectOption('operator');
+  await expect.poll(() => patched.length).toBe(1);
+  expect(JSON.parse(patched[0])).toEqual({ role: 'operator' });
+});

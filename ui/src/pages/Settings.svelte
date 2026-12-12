@@ -21,7 +21,7 @@
   import SettingsTransferStub from '../lib/components/SettingsTransferStub.svelte';
   import { tr } from '../lib/i18n';
   import T from '../lib/i18n/T.svelte';
-  import { useBusy, useCopied } from '../lib/ui-helpers.svelte';
+  import { useArmed, useBusy, useCopied } from '../lib/ui-helpers.svelte';
   const { t, tn } = tr('settings');
 
   // The words of the table rows below, read once here (never at module level, never per row).
@@ -30,7 +30,7 @@
     userAgent: t('agent'), userNever: t('never'), userRevoke: t('Revoke'),
     viewer: t('viewer'), operator: t('operator'), admin: t('admin'),
     on: t('on'), off: t('off'), reset: t('Reset'), you: t('(you)'),
-    disabled: t('Disabled · enable'), active: t('Active · disable'), tokens: t('Tokens'), delete: t('Delete'), reallyDelete: t('Really delete?'),
+    disabled: t('Disabled · enable'), active: t('Active · disable'), tokens: t('Tokens'), delete: t('Delete'), reallyDelete: t('Really delete?'), reallyRevoke: t('Really revoke?'),
     webUi: t('Web UI and API'), extraTarget: t('(extra target)'), skipped: t('skipped'), answers: t('answers'), notAnswering: t('not answering'), missedOnce: t('missed once'),
   };
   const selfSigned = t('self-signed certificate (doesn\'t expire)');
@@ -190,6 +190,13 @@
   // REQ: API-003, API-006 — a button that sends a request is disabled, and says what it is doing, until the answer
   // comes (an error is an answer too), so a second click cannot send a second request.
   const busy = { password: useBusy(), setup: useBusy(), enable: useBusy(), disable: useBusy(), token: useBusy(), user: useBusy(), verify: useBusy() };
+  // REQ: API-003 — Revoke and Delete ask twice, without a dialog: the first click arms the button (it says "Really ...?"),
+  // a second click on it does the work. Arming another row, another tab, or about four seconds disarm it.
+  const armed = useArmed();
+  $effect(() => {
+    void tab;
+    armed.clear();
+  });
 
   // ---- account
   let current = $state('');
@@ -323,6 +330,7 @@
     });
   }
   async function revoke(id: string) {
+    if (!armed.hit(`t${id}`)) return;
     tokenError = null;
     try {
       await api.deleteToken(id);
@@ -372,7 +380,7 @@
     }
   }
   async function removeUser(u: S['UserInfo']) {
-    if (!confirmDelete(u)) return;
+    if (!armed.hit(`d${u.id}`)) return;
     userError = null;
     try {
       await api.deleteUser(u.id);
@@ -398,6 +406,7 @@
     }
   }
   async function revokeUserToken(u: S['UserInfo'], token: string) {
+    if (!armed.hit(`u${token}`)) return;
     userError = null;
     try {
       await api.revokeUserToken(u.id, token);
@@ -405,16 +414,6 @@
     } catch (err) {
       userError = err;
     }
-  }
-  // Two-step delete without a modal dialog: the first click arms the button.
-  let armed = $state<number | null>(null);
-  function confirmDelete(u: S['UserInfo']): boolean {
-    if (armed === u.id) {
-      armed = null;
-      return true;
-    }
-    armed = u.id;
-    return false;
   }
 
   // ---- audit log (REQ: API-006)
@@ -750,7 +749,7 @@
                   <td class="small">{ago(tok.createdUnixSeconds)}</td>
                   <td class="small">{ago(tok.lastUsedUnixSeconds)}</td>
                   <td class="small">{tok.expiresUnixSeconds ? dateTime(tok.expiresUnixSeconds) : words.never}</td>
-                  <td class="num"><button class="danger" onclick={() => revoke(tok.id)}>{words.revoke}</button></td>
+                  <td class="num"><button class="danger" onclick={() => revoke(tok.id)}>{armed.is(`t${tok.id}`) ? words.reallyRevoke : words.revoke}</button></td>
                 </tr>
               {/each}
             </tbody>
@@ -820,7 +819,7 @@
                 <td class="num">
                   <button class="link" aria-expanded={tokensOf === u.id} onclick={() => showTokens(u)}>{words.tokens}</button>
                   {#if u.id !== session.user?.id}
-                    <button class="danger" onclick={() => removeUser(u)}>{armed === u.id ? words.reallyDelete : words.delete}</button>
+                    <button class="danger" onclick={() => removeUser(u)}>{armed.is(`d${u.id}`) ? words.reallyDelete : words.delete}</button>
                   {/if}
                 </td>
               </tr>
@@ -839,7 +838,7 @@
                               <td>{#if tok.kind === 'agent'}<span class="badge">{words.userAgent}</span>{:else}<span class="badge" translate="no">{tok.scope}</span>{/if}</td>
                               <td class="small">{ago(tok.lastUsedUnixSeconds)}</td>
                               <td class="small">{tok.expiresUnixSeconds ? dateTime(tok.expiresUnixSeconds) : words.userNever}</td>
-                              <td class="num"><button class="danger" onclick={() => revokeUserToken(u, tok.id)}>{words.userRevoke}</button></td>
+                              <td class="num"><button class="danger" onclick={() => revokeUserToken(u, tok.id)}>{armed.is(`u${tok.id}`) ? words.reallyRevoke : words.userRevoke}</button></td>
                             </tr>
                           {/each}
                         </tbody>

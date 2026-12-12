@@ -2082,6 +2082,9 @@ test('api_012 pseudo locale leaves no literal text: settings, API tokens of both
   await expect(page.locator('[role="alert"]').first()).toBeVisible();
   expect(await leftovers(page), 'a token refused').toEqual([]);
   items = [];
+  // Revoke asks twice: the first click arms it, the second revokes.
+  await page.locator('table button.danger').first().click();
+  expect(await leftovers(page), 'a revoke that waits for a second click').toEqual([]);
   await page.locator('table button.danger').first().click();
   await expect(page.locator('p.empty')).toBeVisible();
   expect(await leftovers(page), 'no tokens yet').toEqual([]);

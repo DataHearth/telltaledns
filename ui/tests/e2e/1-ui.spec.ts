@@ -907,7 +907,9 @@ test('API tokens: created once, usable, revocable', async ({ request }) => {
   const auth = { authorization: `Bearer ${token}` };
   expect((await request.get('/api/v1/system/info', { headers: auth })).status()).toBe(200);
   expect((await request.get('/api/v1/system/info')).status()).toBe(401);
-  await page.getByRole('button', { name: 'Revoke' }).click();
+  // Revoke asks twice (API-003): the first click arms it, the second revokes.
+  await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByRole('button', { name: 'Really revoke?', exact: true }).click();
   await expect(page.getByText('No tokens yet.')).toBeVisible();
   expect((await request.get('/api/v1/system/info', { headers: auth })).status()).toBe(401);
 });
@@ -4067,6 +4069,9 @@ test('obs_035 wall display link', async () => {
   expect((await wall.request.get('/api/v1/stats/slo', { headers: { authorization: `Bearer ${code}` } })).status()).toBe(401);
 
   // Revoked: the screen is signed out.
+  // (Revoke asks twice: the first click arms it, the second revokes.)
+  await card.getByTestId('display-revoke').click();
+  await expect(card.getByTestId('display-revoke')).toHaveText('Really revoke?');
   await card.getByTestId('display-revoke').click();
   await expect(card.getByTestId('display-row')).toHaveCount(0);
   expect((await wall.request.get('/api/v1/stats/slo')).status()).toBe(401);

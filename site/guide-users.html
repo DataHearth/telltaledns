@@ -238,7 +238,7 @@ role = "viewer"</code></pre></li>
       <ol class="guide">
         <li>Open <b>Settings → API tokens</b>.</li>
         <li>Give the token a name (for example <code>grafana</code>), pick <b>for my scripts</b>, a scope, and when it expires.</li>
-        <li>Choose <b>Create token</b> and copy it now; it won't be shown again. <b>Copy</b> puts it on the clipboard and says <b>Copied</b> for a moment (on a page that is neither HTTPS nor localhost the browser may refuse, and the button stays <b>Copy</b>). <b>Create token</b> is off, and says <b>Creating…</b>, until the answer comes, so a double click makes one token. Click <b>Test in explorer</b> (or open <b>API explorer</b> below the table) to try endpoints from the browser with your session or that token. <b>Revoke</b> it from the same table at any time.</li>
+        <li>Choose <b>Create token</b> and copy it now; it won't be shown again. <b>Copy</b> puts it on the clipboard and says <b>Copied</b> for a moment (on a page that is neither HTTPS nor localhost the browser may refuse, and the button stays <b>Copy</b>). <b>Create token</b> is off, and says <b>Creating…</b>, until the answer comes, so a double click makes one token. Click <b>Test in explorer</b> (or open <b>API explorer</b> below the table) to try endpoints from the browser with your session or that token. <b>Revoke</b> it from the same table at any time: the button asks twice (it then reads <b>Really revoke?</b>, and goes back after about four seconds).</li>
       </ol>
     </div>
     <div class="panel" id="tokens-api"><h3>API / CLI</h3>
@@ -268,7 +268,7 @@ telltale ctl queries --status blocked --from -1h</code></pre>
 allow_insecure_basic = true   # default false; on plain HTTP anyone on the path can read the password</code></pre>
   <p class="muted">Verified credentials are cached for a minute. The Prometheus listener on <code>:9153</code> needs no sign-in (it's limited to <code>allowed_networks</code>); <code>/metrics</code> on the API port needs a viewer token or Basic.</p>
 
-  <div class="callout"><p><b>A leaked token?</b> Revoke it without disabling its owner: an admin opens <b>Settings → Users → Tokens</b> for that user and chooses <b>Revoke</b> (<code>DELETE /api/v1/users/{id}/tokens/{tokenId}</code>, audited as <code>token.revoke</code>).</p></div>
+  <div class="callout"><p><b>A leaked token?</b> Revoke it without disabling its owner: an admin opens <b>Settings → Users → Tokens</b> for that user and chooses <b>Revoke</b> (<code>DELETE /api/v1/users/{id}/tokens/{tokenId}</code>, audited as <code>token.revoke</code>). In the web UI <b>Revoke</b> asks twice here too, and so do <b>Revoke</b> on a wall display and <b>Delete</b> on a user.</p></div>
 </section>
 
 <section id="https">

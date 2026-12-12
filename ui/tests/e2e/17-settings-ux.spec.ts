@@ -423,3 +423,157 @@ test('api_006 Verify chain is disabled while the check runs, and enabled after i
   }
   await expect(page.getByRole('alert').filter({ hasText: 'refused by the test' })).toBeVisible();
 });
+
+// ---- #207: Revoke asks twice
+
+async function makeToken(page: Page, name: string, body: Record<string, unknown> = { scope: 'read' }) {
+  const res = await page.request.post('/api/v1/tokens', { headers: { 'x-csrf-token': await csrfOf(page) }, data: { name, ...body } });
+  expect(res.status(), await res.text()).toBeLessThan(300);
+}
+
+const armedLabel = 'Really revoke?';
+const rowOf = (page: Page, name: string) => page.locator('tbody tr', { hasText: name }).last();
+const revokeIn = (row: Locator) => row.getByRole('button', { name: /^(Revoke|Really revoke\?)$/ });
+
+test('api_003 Revoke on an API token asks twice: the first click sends nothing, the second revokes', async ({ page }) => {
+  await signIn(page);
+  const name = uniq('ux-rev');
+  const gone = watch(page, 'DELETE', '/api/v1/tokens/');
+  try {
+    await makeToken(page, name);
+    await page.goto('/#/settings?tab=tokens');
+    const row = rowOf(page, name);
+    await expect(row).toBeVisible();
+    await revokeIn(row).click();
+    await expect(revokeIn(row)).toHaveText(armedLabel);
+    await settle(page);
+    expect(gone, 'the first click sends nothing').toEqual([]);
+    await expect(row).toBeVisible();
+    await revokeIn(row).click();
+    await expect(page.locator('tbody tr', { hasText: name })).toHaveCount(0);
+    expect(gone).toHaveLength(1);
+  } finally {
+    await dropTokens(page, name);
+  }
+});
+
+test('api_003 an armed Revoke is disarmed by arming another row, by a change of tab and by about four seconds', async ({ page }) => {
+  await signIn(page);
+  const name = uniq('ux-arm');
+  const gone = watch(page, 'DELETE', '/api/v1/tokens/');
+  try {
+    await makeToken(page, `${name}-a`);
+    await makeToken(page, `${name}-b`);
+    await page.goto('/#/settings?tab=tokens');
+    const a = revokeIn(rowOf(page, `${name}-a`));
+    const b = revokeIn(rowOf(page, `${name}-b`));
+    await expect(a).toBeVisible();
+    // Arming another row disarms the first.
+    await a.click();
+    await expect(a).toHaveText(armedLabel);
+    await b.click();
+    await expect(b).toHaveText(armedLabel);
+    await expect(a).toHaveText('Revoke');
+    // A change of tab disarms.
+    await page.getByRole('tab', { name: 'Account' }).click();
+    await expect(page.getByRole('heading', { name: 'Change password' }).first()).toBeVisible();
+    await page.getByRole('tab', { name: 'API tokens' }).click();
+    await expect(revokeIn(rowOf(page, `${name}-b`))).toHaveText('Revoke');
+    // And so does time: about four seconds without a second click.
+    await revokeIn(rowOf(page, `${name}-a`)).click();
+    await expect(revokeIn(rowOf(page, `${name}-a`))).toHaveText(armedLabel);
+    await expect(revokeIn(rowOf(page, `${name}-a`))).toHaveText('Revoke', { timeout: 10_000 });
+    expect(gone, 'nothing was revoked').toEqual([]);
+  } finally {
+    await dropTokens(page, name);
+  }
+});
+
+test('api_003 Revoke on a user\'s API token asks twice, and arming a user\'s Delete disarms it', async ({ page }) => {
+  await signIn(page);
+  const csrf = await csrfOf(page);
+  const other = uniq('ux-del');
+  const made = await page.request.post('/api/v1/users', { headers: { 'x-csrf-token': csrf }, data: { username: other, password: 'a long enough password', role: 'viewer' } });
+  expect(made.status(), await made.text()).toBeLessThan(300);
+  const gone: string[] = [];
+  let tokens = [
+    { id: 'ux1', name: 'ci-a', kind: 'user', scope: 'read', createdUnixSeconds: 1 },
+    { id: 'ux2', name: 'ci-b', kind: 'user', scope: 'read', createdUnixSeconds: 1 },
+  ];
+  try {
+    await page.route(
+      (url) => /^\/api\/v1\/users\/\d+\/tokens(\/ux\d)?$/.test(url.pathname),
+      async (route) => {
+        const req = route.request();
+        if (req.method() === 'DELETE') {
+          const id = new URL(req.url()).pathname.split('/').pop()!;
+          gone.push(id);
+          tokens = tokens.filter((t) => t.id !== id);
+          return route.fulfill({ status: 204 });
+        }
+        return route.fulfill({ json: { items: tokens } });
+      },
+    );
+    await page.goto('/#/settings?tab=users');
+    const mine = page.locator('tr', { has: page.locator('strong', { hasText: /^admin$/ }) }).first();
+    await mine.getByRole('button', { name: 'Tokens' }).click();
+    const sub = page.locator('tr.user-tokens');
+    const a = revokeIn(sub.locator('tr', { hasText: 'ci-a' }));
+    const b = revokeIn(sub.locator('tr', { hasText: 'ci-b' }));
+    await a.click();
+    await expect(a).toHaveText(armedLabel);
+    await settle(page);
+    expect(gone, 'the first click sends nothing').toEqual([]);
+    // Arming a Delete disarms the Revoke, and arming the Revoke disarms the Delete.
+    const del = page.locator('tr', { has: page.locator('strong', { hasText: other }) }).getByRole('button', { name: /^(Delete|Really delete\?)$/ });
+    await del.click();
+    await expect(del).toHaveText('Really delete?');
+    await expect(a).toHaveText('Revoke');
+    await b.click();
+    await expect(b).toHaveText(armedLabel);
+    await expect(del).toHaveText('Delete');
+    await b.click();
+    await expect(sub.locator('tr', { hasText: 'ci-b' })).toHaveCount(0);
+    expect(gone).toEqual(['ux2']);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    const users = ((await (await page.request.get('/api/v1/users')).json()).items ?? []) as { id: number; username: string }[];
+    for (const u of users.filter((x) => x.username === other)) await page.request.delete(`/api/v1/users/${u.id}`, { headers: { 'x-csrf-token': csrf } });
+  }
+});
+
+test('obs_035 Revoke on a wall display asks twice, and arming another display disarms the first', async ({ page }) => {
+  await signIn(page);
+  const csrf = await csrfOf(page);
+  const name = uniq('ux-wall');
+  try {
+    await page.goto('/#/settings?tab=users');
+    const card = page.getByTestId('wall-displays');
+    for (const suffix of ['a', 'b']) {
+      await card.getByTestId('display-name').fill(`${name}-${suffix}`);
+      await card.getByTestId('display-create').click();
+      await expect(card.getByTestId('display-row').filter({ hasText: `${name}-${suffix}` })).toBeVisible();
+    }
+    const row = (s: string) => card.getByTestId('display-row').filter({ hasText: `${name}-${s}` });
+    const a = row('a').getByTestId('display-revoke');
+    const b = row('b').getByTestId('display-revoke');
+    const gone = watch(page, 'DELETE', '/api/v1/displays/');
+    await a.click();
+    await expect(a).toHaveText(armedLabel);
+    await settle(page);
+    expect(gone, 'the first click sends nothing').toEqual([]);
+    await b.click();
+    await expect(b).toHaveText(armedLabel);
+    await expect(a).toHaveText('Revoke');
+    await b.click();
+    await expect(row('b')).toHaveCount(0);
+    await expect(row('a')).toHaveCount(1);
+    await a.click();
+    await a.click();
+    await expect(row('a')).toHaveCount(0);
+    expect(gone).toHaveLength(2);
+  } finally {
+    const items = ((await (await page.request.get('/api/v1/displays')).json()).items ?? []) as { id: string; name: string }[];
+    for (const d of items.filter((x) => x.name.startsWith(name))) await page.request.delete(`/api/v1/displays/${encodeURIComponent(d.id)}`, { headers: { 'x-csrf-token': csrf } });
+  }
+});

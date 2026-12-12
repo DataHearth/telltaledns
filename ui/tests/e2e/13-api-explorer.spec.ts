@@ -147,7 +147,9 @@ test('api_005 testing a newly created read token isolates Bearer auth and guards
 
   // Clean up: revoke the test token.
   const row = page.locator('tbody tr', { hasText: tokenName });
-  await row.getByRole('button', { name: 'Revoke' }).click();
+  // Revoke asks twice: the first click arms it, the second revokes.
+  await row.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await row.getByRole('button', { name: 'Really revoke?', exact: true }).click();
   await expect(row).toHaveCount(0);
 });
 

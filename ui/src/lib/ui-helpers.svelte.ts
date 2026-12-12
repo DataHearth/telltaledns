@@ -1,6 +1,6 @@
-// REQ: API-003, API-006 — small behaviours of the Settings pages and the wall displays, kept in one place: a copy that
-// says so, and a button that is off while its request runs. Each returns state the page reads (`on`); the words stay
-// with the page, which owns the messages.
+// REQ: API-003, API-006, OBS-035 — small behaviours of the Settings pages and the wall displays, kept in one place: a
+// copy that says so, a button that is off while its request runs, and a button that asks twice. Each returns state
+// the page reads (`on`, `is`); the words stay with the page, which owns the messages.
 
 /** Writes `text` to the clipboard. False where the page may not (it is neither HTTPS nor localhost): the text stays on the page to copy by hand. */
 export async function copyText(text: string): Promise<boolean> {
@@ -49,6 +49,31 @@ export function useBusy() {
       } finally {
         on = false;
       }
+    },
+  };
+}
+
+/** A button that asks twice: `hit(key)` arms the key and returns false; a second `hit` of it within `ms` returns true. Arming
+ * another key, `clear()` and the time run out disarm it. */
+export function useArmed(ms = 4000) {
+  let key = $state<string | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => clearTimeout(timer));
+  const clear = () => {
+    clearTimeout(timer);
+    key = null;
+  };
+  return {
+    clear,
+    is: (k: string) => key === k,
+    hit(k: string) {
+      const again = key === k;
+      clear();
+      if (!again) {
+        key = k;
+        timer = setTimeout(clear, ms);
+      }
+      return again;
     },
   };
 }

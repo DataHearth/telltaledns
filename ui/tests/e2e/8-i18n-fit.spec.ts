@@ -87,7 +87,7 @@ async function fit(page: Page, url: string, ready: string): Promise<Fit> {
       if (r.width === 0 || r.right <= w + 1) continue;
       const cls = typeof e.className === 'string' && e.className.trim() ? `.${e.className.trim().split(/\s+/).join('.')}` : '';
       const fixed = getComputedStyle(e).position === 'fixed';
-      const what = `${e.localName}${cls.replace(/\.svelte-[a-z0-9]+/g, '')} ${Math.round(r.width)}px`;
+      const what = `${e.localName}${cls.replace(/\.(?:svelte-[a-z0-9]+|_[a-z0-9]+)/g, '')} ${Math.round(r.width)}px`;
       if (!fixed && !clipped(e)) {
         if (wide.length < 3) wide.push(what);
       } else if (hidden.length < 3) hidden.push(`${what} (${fixed ? 'fixed' : 'in a box that scrolls or clips'})`);

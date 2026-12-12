@@ -472,13 +472,16 @@ Common causes and fixes:
 ## Upstream presets
 Instead of looking up addresses, start from a preset:
 ```sh
-telltale presets list                                   # Cloudflare, Google, Quad9, AdGuard, Mullvad, Control D, NextDNS, AliDNS, DNSPod, ...
+telltale presets list                                   # Cloudflare, Google, Quad9, AdGuard, Mullvad, Control D, NextDNS, AliDNS, DNSPod, DNS4EU, ...
 telltale presets show quad9 --proto tls,https --group default >> telltale.toml
 telltale presets show nextdns --param profile=abc123    # templated presets need your account ID
 ```
 `show` prints explicit `[[upstream]]` entries plus a `fastest` group. Your config always lists exactly what's used and never depends on the catalog, which only helps you write it. The catalog covers every Pi-hole preset plus the common encrypted resolvers; a nightly job checks that every entry still answers. That includes the DoQ (`quic://`) endpoints.
 
 `alidns` (AliDNS, Alibaba Cloud) and `dnspod` (DNSPod Public DNS, Tencent) are free public recursive services. No filtering is documented for either, and the `FILTERS` column of `presets list` reads `none`. `alidns` lists the plain DNS addresses its provider documents for the free service, IPv4 and IPv6, and no encrypted endpoint: queries sent to it are not encrypted, and `telltale presets show alidns --proto tls,https` ends with the error `no usable endpoints for the chosen options` instead of printing plain DNS entries. `dnspod` adds DNS over TLS (`dot.pub`) and DNS over HTTPS (`doh.pub`), and its documentation places its first-level cache nodes in mainland China. `telltale presets show dnspod` without `--proto` puts the plain UDP addresses in the group next to those two; `--proto tls,https` gives only the two encrypted endpoints. Both are free services with limits and no availability commitment: AliDNS limits concurrent requests per source address and per resolver node, and DNSPod limits a single domain to 20 queries per second. A busy network can meet those limits, so give the group a second provider (`strategy = "fastest"` or `"failover"`). The `DNSSEC` and `ECS` columns of `presets list` follow what each provider documents: AliDNS states neither, DNSPod states ECS only.
+
+[DNS4EU](https://joindns4.eu/for-public) is a European public resolver for personal use. Five presets are available: `dns4eu-protective`, `dns4eu-child`, `dns4eu-noads`, `dns4eu-child-noads` and `dns4eu-unfiltered`. Each offers plain IPv4/IPv6 DNS, DoT and DoH, with DNSSEC validation. ECS is not documented. Court-ordered domain blocks apply to all variants, including unfiltered. For encrypted upstreams only, use `telltale presets show dns4eu-protective --proto tls,https`.
+
 
 A group's `strategy` decides which members a query goes to:
 - `failover`: the first healthy member, in the order of `members`.

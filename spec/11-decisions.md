@@ -5678,7 +5678,7 @@ A definition reaches a caller through: `GET /api/v1/config/entries` (and, built 
 
 REQ: API-002, FLT-004, UPS-011.
 
-## ADR-263 — An opt-in automatic start of the sign-in with the one provider: the server says for whom, the page starts it once, and every way it could repeat waits for a click (Proposed)
+## ADR-263 — An opt-in automatic start of the sign-in with the one provider: the server says for whom, the page starts it once, and every way it could repeat waits for a click (Accepted)
 
 **Context:** API-004, ADR-034, ADR-175, ADR-258, ADR-190, GitHub issue #193. A deployment that signs everyone in with one provider and has `disable_local_login = true` shows a visitor outside `allowed_admin_networks` a sign-in page with one button and a line saying that passwords are off: a click that carries no choice. The reporter of #63, who ended with exactly this setup, asked for the page to go to the provider by itself. A proxy rule that sends `/` to the start address has no way to stop after a failed sign-in (the refusal comes back to `/#/?loginError=...`, which is `/` again, and loops), cannot see the part of the address after `#`, and does nothing when a session ends. The risk of any automatic start is a loop (a provider that signs the person straight back in and a page that starts again, or a node that says "signed in" while the next call is refused) and a lock-out (the way to a password taken away). A design note and an independent review of it (approved with 8 binding conditions) are the basis; this records what was built.
 
@@ -5758,7 +5758,7 @@ REQ: API-004, DOC-006.
 
 REQ: UPS-013, UPS-005, UPS-006, OBS-011, OBS-015, CLU-010.
 
-## ADR-265 — A recursive upstream counts as down only when nothing replied during the lookup (Proposed)
+## ADR-265 — A recursive upstream counts as down only when nothing replied during the lookup (Accepted)
 
 **Context:** UPS-006, DNS-012, `spec/04` §5. A forwarder's SERVFAIL or REFUSED is an answer: the upstream is up and said no. It goes into the rolling window as an error and sends the query to the next member, but it doesn't count toward the three failures in a row, and its latency is the measured one (review 03-04). A `recursive://` upstream reported every failed lookup to its member as the same error (`ExchangeError::BadResponse`, or a timeout when the attempt's own time ran out first), whatever had been heard during it: a name whose servers replied lame (an error code, a referral that points back up or sideways, an empty answer that isn't authoritative), a zone whose own servers don't reply after the root and the TLD did, a delegation whose server names have no address, a loop or an over-long chain, a lookup that ran past the attempt's time. None of these is an answer to the health tracker, so each counted toward the three in a row and was recorded with the attempt's whole timeout as its latency. The text of §5 and of `docs/running.md` said a client retrying one broken domain can't bench a healthy upstream, which held for forwarders and not for recursive members. ADR-232 left this classification for later.
 
@@ -5961,7 +5961,7 @@ REQ: API-014, API-002, AGT-004, CLU-003.
 
 REQ: NFR-001, OPS-001, API-014.
 
-## ADR-270 — Device names from reverse DNS: asked like a client's PTR query, in the background, last in the naming order, and only a name (Proposed)
+## ADR-270 — Device names from reverse DNS: asked like a client's PTR query, in the background, last in the naming order, and only a name (Accepted)
 
 **Context:** API-015 (community request 2026-12-10), API-010, FLT-006, `spec/06` "Client naming". Many networks already name their devices in reverse DNS: an Active Directory or BIND server keeps a PTR record for every DHCP client. Devices nobody named in TelltaleDNS, and that no router or mDNS names, show only as addresses. `spec/06` listed "reverse PTR via the conditional-forwarding upstream" as a naming source, ahead of mDNS, but it was never built. A device's address is private information: sent to a public resolver, it says what is on the network, so the lookups must stay where the operator says.
 
@@ -6034,7 +6034,7 @@ REQ: API-016, AGT-001, AGT-002, AGT-007, AGT-009, API-002, CLU-013.
 
 REQ: FLT-005, OBS-033, OBS-038.
 
-## ADR-273 — The upstream group `default` stays: the API refuses to remove it, and the health level is severe while no upstream is left for the queries no route matches (Proposed)
+## ADR-273 — The upstream group `default` stays: the API refuses to remove it, and the health level is severe while no upstream is left for the queries no route matches (Accepted)
 
 **Context:** UPS-007, OBS-015, API-002 (ADR-069, ADR-104, ADR-118). A query that matches no `[[route]]` goes to the upstream group named `default`; with no such group, and no route that applies to every query, it is answered REFUSED with EDE 14, "no upstreams configured". ADR-069 says the default upstream group must keep a member: the merged configuration refuses a group with no member, but removing the group itself was accepted, because the check of a group in use (T9.25) looks only for client groups and routes that name a group, and nothing names `default`. The configuration validator already warns about a configuration with upstreams and no `default` (a file may route every name, so it is a warning). The health level (ADR-104) counted SERVFAIL answers and upstream groups with no upstream answering; a REFUSED answer is neither, so a node with no group for those queries showed healthy while they failed.
 

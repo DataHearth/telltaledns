@@ -373,7 +373,7 @@
       "summary": "Change your password; at least 10 characters, and a passphrase is easiest.",
       "when": "First sign-in, or if a password may have leaked.",
       "example": "correct-horse-battery-staple style passphrases are long and memorable.",
-      "caution": "Changing it signs out your other sessions.",
+      "caution": "Changing it signs out your other sessions. An account that signs in with a provider has no password here: the provider manages it.",
       "docs": "users-and-sign-in#users-and-sign-in"
     },
     {
@@ -392,7 +392,7 @@
       "summary": "After your password, a 6-digit code from an authenticator app; recovery codes get you in if the phone is lost.",
       "when": "Anyone who can change settings should turn it on.",
       "example": "Scan the QR code with any authenticator app, enter the code, and keep the recovery codes somewhere safe.",
-      "caution": "Lose both the phone and the recovery codes and an admin must reset it for you.",
+      "caution": "Lose both the phone and the recovery codes and an admin must reset it for you. An account that signs in with a provider has no two-factor setup here: the provider manages it.",
       "docs": "users-and-sign-in#users-and-sign-in"
     },
     {
@@ -452,7 +452,7 @@
       "summary": "Lets tools like Prometheus send a username and password with each request instead of a token.",
       "when": "A tool can't send a bearer token.",
       "example": "A Prometheus scrape job with basic_auth.",
-      "caution": "Only over HTTPS: on plain HTTP anyone on the network path can read the password.",
+      "caution": "Only over HTTPS: on plain HTTP anyone on the network path can read the password. An account that signs in with a provider has no password here, so HTTP Basic is not available for it.",
       "docs": "users-and-sign-in#users-and-sign-in"
     },
     {

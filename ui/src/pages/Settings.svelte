@@ -34,6 +34,9 @@
   };
   const selfSigned = t('self-signed certificate (doesn\'t expire)');
 
+  // REQ: API-004 — the name of a sign-in provider (its id when the server no longer lists it).
+  const providerName = (id: string) => session.oidc.find((p) => p.id === id)?.name ?? id;
+
   // OBS-039 — what the Domain icons card previews: a brand, an ordinary name, a name of the network.
   const ICON_PREVIEW = ['www.netflix.com', 'cdn.example.org', 'nas.home.arpa'];
 
@@ -566,6 +569,10 @@
       <section class="card">
         <h2>{t('Account')}<HelpButton id="account" /></h2>
         <p><strong translate="no">{session.user.username}</strong> · <span class="badge" translate="no">{session.user.role}</span></p>
+        <!-- REQ: API-004 (ADR-034) — a provider account has no password or two-factor here: the provider manages them. -->
+        {#if session.user.oidcProvider}
+          <p class="muted" data-testid="provider-account">{t('Signs in with {provider}; its password and two-factor sign-in are managed there.', { provider: providerName(session.user.oidcProvider) })}</p>
+        {:else}
         <form class="stack" onsubmit={changePassword}>
           <h3>{t('Change password')}</h3>
           <label class="field">{t('Current password')}
@@ -578,8 +585,10 @@
           {#if pwMsg}<div class="notice ok">{pwMsg}</div>{/if}
           <div><button class="primary" type="submit">{t('Change password')}</button></div>
         </form>
+        {/if}
       </section>
 
+      {#if !session.user.oidcProvider}
       <section class="card stack-card">
         <h2>{t('Two-factor sign-in')}<HelpButton id="two-factor" /></h2>
         <ErrorNote error={totpError} />
@@ -615,6 +624,7 @@
           <div><button onclick={startTotp}>{t('Set up two-factor sign-in')}</button></div>
         {/if}
       </section>
+      {/if}
 
       <!-- REQ: API-012 (ADR-189) — the language of this browser's pages (shown when a language other than English is offered). -->
       <LanguageSetting />
@@ -784,9 +794,10 @@
                   </select>
                 </td>
                 <td>
-                  {#if u.totpEnabled}<span class="badge ok">{words.on}</span> <button class="link small" onclick={() => patchUser(u, { resetTotp: true })}>{words.reset}</button>{:else}<span class="muted">{words.off}</span>{/if}
+                  {#if u.totpEnabled}<span class="badge ok">{words.on}</span> <button class="link small" onclick={() => patchUser(u, { resetTotp: true })}>{words.reset}</button>{:else}<span class="muted">{#if u.oidcProvider}–<span class="sr-only">{words.off}</span>{:else}{words.off}{/if}</span>{/if}
                 </td>
-                <td><input type="checkbox" role="switch" aria-label={t('HTTP Basic for {name}', { name: u.username })} checked={u.allowBasicApi} onchange={(e) => patchUser(u, { allowBasicApi: e.currentTarget.checked })} /></td>
+                <!-- REQ: API-004 (ADR-034) — HTTP Basic needs a password: none for a provider account (one already on keeps its switch, to turn it off). -->
+                <td>{#if u.oidcProvider && !u.allowBasicApi}<span class="muted">–<span class="sr-only">{words.off}</span></span>{:else}<input type="checkbox" role="switch" aria-label={t('HTTP Basic for {name}', { name: u.username })} checked={u.allowBasicApi} onchange={(e) => patchUser(u, { allowBasicApi: e.currentTarget.checked })} />{/if}</td>
                 <td>
                   <button class="link" onclick={() => patchUser(u, { disabled: !u.disabled })}>{u.disabled ? words.disabled : words.active}</button>
                 </td>

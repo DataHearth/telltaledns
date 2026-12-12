@@ -21,7 +21,7 @@
   import SettingsTransferStub from '../lib/components/SettingsTransferStub.svelte';
   import { tr } from '../lib/i18n';
   import T from '../lib/i18n/T.svelte';
-  import { useCopied } from '../lib/ui-helpers.svelte';
+  import { useBusy, useCopied } from '../lib/ui-helpers.svelte';
   const { t, tn } = tr('settings');
 
   // The words of the table rows below, read once here (never at module level, never per row).
@@ -187,22 +187,28 @@
   };
   const tab = $derived(activeTab(tabs));
 
+  // REQ: API-003, API-006 — a button that sends a request is disabled, and says what it is doing, until the answer
+  // comes (an error is an answer too), so a second click cannot send a second request.
+  const busy = { password: useBusy(), setup: useBusy(), enable: useBusy(), disable: useBusy(), token: useBusy(), user: useBusy(), verify: useBusy() };
+
   // ---- account
   let current = $state('');
   let next = $state('');
   let pwMsg = $state('');
   let pwError = $state<unknown>(null);
-  async function changePassword(e: SubmitEvent) {
+  function changePassword(e: SubmitEvent) {
     e.preventDefault();
-    pwError = null;
-    pwMsg = '';
-    try {
-      await api.changePassword({ currentPassword: current, newPassword: next });
-      current = next = '';
-      pwMsg = t('Password changed. Your other sessions were signed out.');
-    } catch (err) {
-      pwError = err;
-    }
+    return busy.password.run(async () => {
+      pwError = null;
+      pwMsg = '';
+      try {
+        await api.changePassword({ currentPassword: current, newPassword: next });
+        current = next = '';
+        pwMsg = t('Password changed. Your other sessions were signed out.');
+      } catch (err) {
+        pwError = err;
+      }
+    });
   }
 
   // REQ: API-003 — a copy says "Copied" for about two seconds, and only when the clipboard took the text.
@@ -213,38 +219,43 @@
   let recovery = $state<string[]>([]);
   let totpPassword = $state('');
   let totpError = $state<unknown>(null);
-  async function startTotp() {
-    totpError = null;
-    try {
-      totp = await api.totpSetup();
-    } catch (err) {
-      totpError = err;
-    }
-  }
-  async function enableTotp(e: SubmitEvent) {
+  const startTotp = () =>
+    busy.setup.run(async () => {
+      totpError = null;
+      try {
+        totp = await api.totpSetup();
+      } catch (err) {
+        totpError = err;
+      }
+    });
+  function enableTotp(e: SubmitEvent) {
     e.preventDefault();
-    totpError = null;
-    try {
-      recovery = (await api.totpEnable(totpCode)).codes;
-      copied.codes.reset();
-      totp = null;
-      totpCode = '';
-      await refreshSession();
-    } catch (err) {
-      totpError = err;
-    }
+    return busy.enable.run(async () => {
+      totpError = null;
+      try {
+        recovery = (await api.totpEnable(totpCode)).codes;
+        copied.codes.reset();
+        totp = null;
+        totpCode = '';
+        await refreshSession();
+      } catch (err) {
+        totpError = err;
+      }
+    });
   }
-  async function disableTotp(e: SubmitEvent) {
+  function disableTotp(e: SubmitEvent) {
     e.preventDefault();
-    totpError = null;
-    try {
-      await api.totpDisable(totpPassword);
-      totpPassword = '';
-      recovery = [];
-      await refreshSession();
-    } catch (err) {
-      totpError = err;
-    }
+    return busy.disable.run(async () => {
+      totpError = null;
+      try {
+        await api.totpDisable(totpPassword);
+        totpPassword = '';
+        recovery = [];
+        await refreshSession();
+      } catch (err) {
+        totpError = err;
+      }
+    });
   }
 
   // ---- tokens
@@ -282,32 +293,34 @@
       tokenError = err;
     }
   }
-  async function createToken(e: SubmitEvent) {
+  function createToken(e: SubmitEvent) {
     e.preventDefault();
-    tokenError = null;
-    try {
-      const made = await api.createToken(
-        tokenKind === 'agent'
-          ? {
-              name: tokenName.trim(),
-              kind: 'agent',
-              scopes: tokenScopes,
-              group: tokenGroup.trim() || undefined,
-              expiresInDays: tokenDays ? Number(tokenDays) : undefined,
-            }
-          : {
-              name: tokenName.trim(),
-              scope: tokenScope,
-              expiresInDays: tokenDays ? Number(tokenDays) : undefined,
-            },
-      );
-      newToken = made.token;
-      copied.token.reset();
-      tokenName = '';
-      await loadTokens();
-    } catch (err) {
-      tokenError = err;
-    }
+    return busy.token.run(async () => {
+      tokenError = null;
+      try {
+        const made = await api.createToken(
+          tokenKind === 'agent'
+            ? {
+                name: tokenName.trim(),
+                kind: 'agent',
+                scopes: tokenScopes,
+                group: tokenGroup.trim() || undefined,
+                expiresInDays: tokenDays ? Number(tokenDays) : undefined,
+              }
+            : {
+                name: tokenName.trim(),
+                scope: tokenScope,
+                expiresInDays: tokenDays ? Number(tokenDays) : undefined,
+              },
+        );
+        newToken = made.token;
+        copied.token.reset();
+        tokenName = '';
+        await loadTokens();
+      } catch (err) {
+        tokenError = err;
+      }
+    });
   }
   async function revoke(id: string) {
     tokenError = null;
@@ -335,16 +348,18 @@
       userError = err;
     }
   }
-  async function addUser(e: SubmitEvent) {
+  function addUser(e: SubmitEvent) {
     e.preventDefault();
-    userError = null;
-    try {
-      await api.createUser({ ...nu });
-      nu = { username: '', password: '', role: 'viewer', allowBasicApi: false };
-      await loadUsers();
-    } catch (err) {
-      userError = err;
-    }
+    return busy.user.run(async () => {
+      userError = null;
+      try {
+        await api.createUser({ ...nu });
+        nu = { username: '', password: '', role: 'viewer', allowBasicApi: false };
+        await loadUsers();
+      } catch (err) {
+        userError = err;
+      }
+    });
   }
   async function patchUser(u: S['UserInfo'], b: S['UpdateUser']) {
     userError = null;
@@ -418,14 +433,15 @@
       auditError = err;
     }
   }
-  async function verifyAudit() {
-    auditError = null;
-    try {
-      verified = await api.auditVerify();
-    } catch (err) {
-      auditError = err;
-    }
-  }
+  const verifyAudit = () =>
+    busy.verify.run(async () => {
+      auditError = null;
+      try {
+        verified = await api.auditVerify();
+      } catch (err) {
+        auditError = err;
+      }
+    });
   function summary(e: S['AuditInfo']): string {
     const d = (e.detail ?? {}) as Record<string, unknown>;
     return Object.entries(d)
@@ -582,7 +598,7 @@
           </label>
           <ErrorNote error={pwError} />
           {#if pwMsg}<div class="notice ok">{pwMsg}</div>{/if}
-          <div><button class="primary" type="submit">{t('Change password')}</button></div>
+          <div><button class="primary" type="submit" disabled={busy.password.on}>{busy.password.on ? t('Saving…') : t('Change password')}</button></div>
         </form>
         {/if}
       </section>
@@ -604,7 +620,7 @@
             <label class="field">{t('Password, to turn it off')}
               <input type="password" autocomplete="current-password" required bind:value={totpPassword} />
             </label>
-            <div><button class="danger" type="submit">{t('Turn off two-factor')}</button></div>
+            <div><button class="danger" type="submit" disabled={busy.disable.on}>{busy.disable.on ? t('Saving…') : t('Turn off two-factor')}</button></div>
           </form>
         {:else if totp}
           <ol class="steps">
@@ -616,12 +632,12 @@
           <!-- REQ: API-003 (issue #64) — in a quoted attribute Svelte reads `{6}` as an expression, so the pattern is one. -->
           <form class="row" onsubmit={enableTotp}>
             <input aria-label={t('6-digit code')} title={t('6 digits')} inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern={'[0-9]{6}'} required placeholder="123456" bind:value={totpCode} />
-            <button class="primary" type="submit">{t('Turn on')}</button>
+            <button class="primary" type="submit" disabled={busy.enable.on}>{busy.enable.on ? t('Verifying…') : t('Turn on')}</button>
             <button type="button" onclick={() => (totp = null)}>{t('Cancel')}</button>
           </form>
         {:else}
           <p class="muted">{t('Ask for a code from an authenticator app when signing in, on top of the password.')}</p>
-          <div><button onclick={startTotp}>{t('Set up two-factor sign-in')}</button></div>
+          <div><button onclick={startTotp} disabled={busy.setup.on}>{busy.setup.on ? t('Creating…') : t('Set up two-factor sign-in')}</button></div>
         {/if}
       </section>
       {/if}
@@ -686,7 +702,7 @@
           <option value="365">{t('1 year')}</option>
         </select>
         <HelpButton id="token-scope" />
-        <button class="primary" type="submit">{t('Create token')}</button>
+        <button class="primary" type="submit" disabled={busy.token.on}>{busy.token.on ? t('Creating…') : t('Create token')}</button>
       </form>
       {#if tokenKind === 'agent'}
         <fieldset class="agent-scopes">
@@ -847,7 +863,7 @@
             <option value="admin">{t('admin')}</option>
           </select>
           <label class="switch small"><input type="checkbox" role="switch" bind:checked={nu.allowBasicApi} />{t('HTTP Basic')}</label><HelpButton id="http-basic" />
-          <button class="primary" type="submit">{t('Add')}</button>
+          <button class="primary" type="submit" disabled={busy.user.on}>{busy.user.on ? t('Creating…') : t('Add')}</button>
         </div>
         <p class="muted small">{t('Viewers see dashboards and the query log; operators can also pause blocking and manage lists, clients, and groups; admins can do everything.')}</p>
       </form>
@@ -868,7 +884,7 @@
               <option value="config.">{t('Configuration')}</option>
             </select>
           </span>
-          <button onclick={verifyAudit}>{t('Verify chain')}</button>
+          <button onclick={verifyAudit} disabled={busy.verify.on}>{busy.verify.on ? t('Verifying…') : t('Verify chain')}</button>
         </div>
       </div>
       <p class="muted small">

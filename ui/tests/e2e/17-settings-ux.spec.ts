@@ -219,3 +219,207 @@ for (const how of ['the page has no clipboard', 'the clipboard refuses the text'
     }
   });
 }
+
+// ---- #205: a button that sends a request is disabled while it runs
+
+/** What a held request is answered with: `'pass'` lets it reach the server, anything else is the answer of a server. */
+type Answer = 'pass' | { status: number; json?: unknown };
+
+/** Holds every `method` request to `path` until `release()`, then answers it; `seen` has the body of each one held. */
+async function hold(page: Page, method: string, path: string, answer: Answer) {
+  let release!: () => void;
+  const gate = new Promise<void>((go) => (release = go));
+  const seen: string[] = [];
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      seen.push(route.request().postData() ?? '');
+      await gate;
+      if (answer === 'pass') return route.continue();
+      return route.fulfill({ status: answer.status, json: answer.json });
+    },
+  );
+  return { release, seen };
+}
+
+/** The requests of `method` to a path that starts with `prefix`, as the page sends them. */
+function watch(page: Page, method: string, prefix: string) {
+  const urls: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === method && new URL(r.url()).pathname.startsWith(prefix)) urls.push(new URL(r.url()).pathname + new URL(r.url()).search);
+  });
+  return urls;
+}
+
+const REFUSED = { status: 400, json: { code: 'invalid', detail: 'refused by the test', status: 400 } };
+
+/** A form's button, by what it says idle or busy. */
+const button = (root: Locator | Page, idle: string, busy: string) => root.getByRole('button', { name: idle, exact: true }).or(root.getByRole('button', { name: busy, exact: true }));
+
+async function asUser(page: Page, over: Record<string, unknown>) {
+  await page.route(
+    (url) => url.pathname === '/api/v1/auth/status',
+    async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      await route.fulfill({ response: res, json: { ...body, user: body.user && { ...body.user, ...over } } });
+    },
+  );
+}
+
+test('api_003 Change password is disabled while the request runs, and enabled after it succeeds and after it fails', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=account');
+  const form = page.locator('form', { has: page.getByLabel('Current password') });
+  const fill = async () => {
+    await form.getByLabel('Current password').fill(ADMIN.pass);
+    await form.getByLabel('New password (at least 10 characters)').fill('another long password');
+  };
+  const ok = await hold(page, 'POST', '/api/v1/auth/password', { status: 204 });
+  await fill();
+  await button(form, 'Change password', 'Saving…').click();
+  await expect.poll(() => ok.seen.length).toBe(1);
+  await expect(form.getByRole('button', { name: 'Saving…', exact: true })).toBeDisabled();
+  ok.release();
+  await expect(form.getByRole('button', { name: 'Change password', exact: true })).toBeEnabled();
+  await expect(page.getByText('Password changed.')).toBeVisible();
+  const bad = await hold(page, 'POST', '/api/v1/auth/password', REFUSED);
+  await fill();
+  await button(form, 'Change password', 'Saving…').click();
+  await expect.poll(() => bad.seen.length).toBe(1);
+  await expect(form.getByRole('button', { name: 'Saving…', exact: true })).toBeDisabled();
+  bad.release();
+  await expect(form.getByRole('button', { name: 'Change password', exact: true })).toBeEnabled();
+  await expect(form.getByRole('alert')).toContainText('refused by the test');
+});
+
+test('api_003 Set up two-factor sign-in is disabled while the request runs, and enabled after it succeeds and after it fails', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=account');
+  const bad = await hold(page, 'POST', '/api/v1/auth/totp/setup', REFUSED);
+  await button(page, 'Set up two-factor sign-in', 'Creating…').click();
+  await expect.poll(() => bad.seen.length).toBe(1);
+  await expect(page.getByRole('button', { name: 'Creating…', exact: true })).toBeDisabled();
+  bad.release();
+  await expect(page.getByRole('button', { name: 'Set up two-factor sign-in', exact: true })).toBeEnabled();
+  const ok = await hold(page, 'POST', '/api/v1/auth/totp/setup', { status: 200, json: { secretBase32: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP' } });
+  await button(page, 'Set up two-factor sign-in', 'Creating…').click();
+  await expect.poll(() => ok.seen.length).toBe(1);
+  await expect(page.getByRole('button', { name: 'Creating…', exact: true })).toBeDisabled();
+  ok.release();
+  await expect(page.getByPlaceholder('123456')).toBeVisible();
+});
+
+test('api_003 Turn on is disabled while the code is checked, and enabled after it fails', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=account');
+  await page.route(
+    (url) => url.pathname === '/api/v1/auth/totp/setup',
+    (route) => route.fulfill({ json: { secretBase32: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP' } }),
+  );
+  await page.getByRole('button', { name: 'Set up two-factor sign-in' }).click();
+  const form = page.locator('form', { has: page.getByPlaceholder('123456') });
+  const bad = await hold(page, 'POST', '/api/v1/auth/totp/enable', REFUSED);
+  await form.getByPlaceholder('123456').fill('123456');
+  await button(form, 'Turn on', 'Verifying…').click();
+  await expect.poll(() => bad.seen.length).toBe(1);
+  await expect(form.getByRole('button', { name: 'Verifying…', exact: true })).toBeDisabled();
+  bad.release();
+  await expect(form.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+  await expect(page.getByRole('alert').filter({ hasText: 'refused by the test' })).toBeVisible();
+  // And after it works, the recovery codes are there.
+  const ok = await hold(page, 'POST', '/api/v1/auth/totp/enable', { status: 200, json: { codes: CODES } });
+  await button(form, 'Turn on', 'Verifying…').click();
+  await expect.poll(() => ok.seen.length).toBe(1);
+  await expect(form.getByRole('button', { name: 'Verifying…', exact: true })).toBeDisabled();
+  ok.release();
+  await expect(page.getByText('Save these recovery codes now.')).toBeVisible();
+});
+
+test('api_003 Turn off two-factor is disabled while the request runs, and enabled after it succeeds and after it fails', async ({ page }) => {
+  await signIn(page);
+  await asUser(page, { totpEnabled: true, recoveryCodesLeft: 8 });
+  await page.goto('/#/settings?tab=account');
+  await page.reload();
+  const form = page.locator('form', { has: page.getByLabel('Password, to turn it off') });
+  for (const [answer, shown] of [
+    [{ status: 204 }, null],
+    [REFUSED, 'refused by the test'],
+  ] as const) {
+    const h = await hold(page, 'POST', '/api/v1/auth/totp/disable', answer);
+    await form.getByLabel('Password, to turn it off').fill(ADMIN.pass);
+    await button(form, 'Turn off two-factor', 'Saving…').click();
+    await expect.poll(() => h.seen.length).toBe(1);
+    await expect(form.getByRole('button', { name: 'Saving…', exact: true })).toBeDisabled();
+    h.release();
+    await expect(form.getByRole('button', { name: 'Turn off two-factor', exact: true })).toBeEnabled();
+    if (shown) await expect(page.getByRole('alert').filter({ hasText: shown })).toBeVisible();
+  }
+});
+
+test('api_003 Create token is disabled while the request runs, enabled after it, and a double click makes one token', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=tokens');
+  const name = uniq('ux-busy');
+  const posts = watch(page, 'POST', '/api/v1/tokens');
+  try {
+    // An error first: the button is enabled again.
+    const bad = await hold(page, 'POST', '/api/v1/tokens', REFUSED);
+    await page.getByLabel('Token name').fill(name);
+    await button(page, 'Create token', 'Creating…').click();
+    await expect.poll(() => bad.seen.length).toBe(1);
+    await expect(page.getByRole('button', { name: 'Creating…', exact: true })).toBeDisabled();
+    bad.release();
+    await expect(page.getByRole('button', { name: 'Create token', exact: true })).toBeEnabled();
+    await expect(page.getByRole('alert').filter({ hasText: 'refused by the test' })).toBeVisible();
+    // Then a double click, reaching the server: one request, one token.
+    posts.length = 0;
+    const ok = await hold(page, 'POST', '/api/v1/tokens', 'pass');
+    await button(page, 'Create token', 'Creating…').dblclick();
+    await settle(page);
+    expect(posts, 'one request for a double click').toHaveLength(1);
+    await expect(page.getByRole('button', { name: 'Creating…', exact: true })).toBeDisabled();
+    ok.release();
+    await expect(page.locator('.new-token')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Create token', exact: true })).toBeEnabled();
+    await settle(page);
+    const items = ((await (await page.request.get('/api/v1/tokens')).json()).items ?? []) as { name: string }[];
+    expect(items.filter((x) => x.name === name)).toHaveLength(1);
+  } finally {
+    await dropTokens(page, name);
+  }
+});
+
+test('api_003 Add (a user) is disabled while the request runs, and enabled after it succeeds and after it fails', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=users');
+  const form = page.locator('form.add-user');
+  const name = uniq('ux-add');
+  for (const answer of [REFUSED, { status: 201, json: {} }] as const) {
+    const h = await hold(page, 'POST', '/api/v1/users', answer);
+    await form.getByLabel('Username', { exact: true }).fill(name);
+    await form.getByLabel('Password', { exact: true }).fill('a long enough password');
+    await button(form, 'Add', 'Creating…').click();
+    await expect.poll(() => h.seen.length).toBe(1);
+    await expect(form.getByRole('button', { name: 'Creating…', exact: true })).toBeDisabled();
+    h.release();
+    await expect(form.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
+  }
+  await expect(page.getByRole('alert').filter({ hasText: 'refused by the test' })).toHaveCount(0);
+});
+
+test('api_006 Verify chain is disabled while the check runs, and enabled after it succeeds and after it fails', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/settings?tab=audit');
+  await expect(page.locator('table.audit tbody tr').first()).toBeVisible();
+  for (const answer of ['pass', REFUSED] as const) {
+    const h = await hold(page, 'GET', '/api/v1/audit/verify', answer);
+    await button(page, 'Verify chain', 'Verifying…').click();
+    await expect.poll(() => h.seen.length).toBe(1);
+    await expect(page.getByRole('button', { name: 'Verifying…', exact: true })).toBeDisabled();
+    h.release();
+    await expect(page.getByRole('button', { name: 'Verify chain', exact: true })).toBeEnabled();
+  }
+  await expect(page.getByRole('alert').filter({ hasText: 'refused by the test' })).toBeVisible();
+});

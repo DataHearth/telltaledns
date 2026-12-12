@@ -170,8 +170,15 @@ test('api_003 Copy on a new API token says Copied, goes back to Copy, and the cl
     await notice.getByRole('button', { name: 'Copy', exact: true }).click();
     await expect(notice.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
     await createTokenInPage(page, `${name}-b`);
+    // The second token is on the page (the notice shows another secret than the first)...
+    await page.waitForFunction((first) => {
+      const shown = document.querySelector('.new-token code.token')?.textContent?.trim();
+      return !!shown && shown !== first;
+    }, token);
+    // ...and it starts with Copy. Counted at once, not retried: a Copied that was left over from the first token would
+    // go back to Copy by itself.
+    expect(await page.locator('.new-token').getByRole('button', { name: 'Copied', exact: true }).count()).toBe(0);
     await expect(page.locator('.new-token').getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
-    await expect(page.locator('.new-token').getByRole('button', { name: 'Copied', exact: true })).toHaveCount(0);
   } finally {
     await dropTokens(page, name);
   }
@@ -201,7 +208,8 @@ for (const how of ['the page has no clipboard', 'the clipboard refuses the text'
     const notice = page.locator('.notice.warn', { hasText: 'Save these recovery codes now.' });
     await notice.getByRole('button', { name: 'Copy codes', exact: true }).click();
     await settle(page);
-    await expect(page.getByRole('button', { name: 'Copied' })).toHaveCount(0);
+    // Counted once, not retried: a Copied that showed for a moment would go back to Copy by itself.
+    expect(await page.getByRole('button', { name: 'Copied' }).count()).toBe(0);
     // The codes stay on the page to copy by hand.
     await expect(notice.locator('ul.codes li')).toHaveCount(10);
 
@@ -212,7 +220,7 @@ for (const how of ['the page has no clipboard', 'the clipboard refuses the text'
       const token = page.locator('.new-token');
       await token.getByRole('button', { name: 'Copy', exact: true }).click();
       await settle(page);
-      await expect(page.getByRole('button', { name: 'Copied' })).toHaveCount(0);
+      expect(await page.getByRole('button', { name: 'Copied' }).count()).toBe(0);
       await expect(token.locator('code.token')).toContainText('tt_');
     } finally {
       await dropTokens(page, name);
@@ -473,12 +481,13 @@ test('api_003 an armed Revoke is disarmed by arming another row, by a change of 
     await expect(a).toHaveText(armedLabel);
     await b.click();
     await expect(b).toHaveText(armedLabel);
-    await expect(a).toHaveText('Revoke');
+    // The disarming is at once; a wait longer than the four seconds of the timer would let the timer do it.
+    await expect(a).toHaveText('Revoke', { timeout: 1500 });
     // A change of tab disarms.
     await page.getByRole('tab', { name: 'Account' }).click();
     await expect(page.getByRole('heading', { name: 'Change password' }).first()).toBeVisible();
     await page.getByRole('tab', { name: 'API tokens' }).click();
-    await expect(revokeIn(rowOf(page, `${name}-b`))).toHaveText('Revoke');
+    await expect(revokeIn(rowOf(page, `${name}-b`))).toHaveText('Revoke', { timeout: 1500 });
     // And so does time: about four seconds without a second click.
     await revokeIn(rowOf(page, `${name}-a`)).click();
     await expect(revokeIn(rowOf(page, `${name}-a`))).toHaveText(armedLabel);
@@ -528,10 +537,10 @@ test('api_003 Revoke on a user\'s API token asks twice, and arming a user\'s Del
     const del = page.locator('tr', { has: page.locator('strong', { hasText: other }) }).getByRole('button', { name: /^(Delete|Really delete\?)$/ });
     await del.click();
     await expect(del).toHaveText('Really delete?');
-    await expect(a).toHaveText('Revoke');
+    await expect(a).toHaveText('Revoke', { timeout: 1500 });
     await b.click();
     await expect(b).toHaveText(armedLabel);
-    await expect(del).toHaveText('Delete');
+    await expect(del).toHaveText('Delete', { timeout: 1500 });
     await b.click();
     await expect(sub.locator('tr', { hasText: 'ci-b' })).toHaveCount(0);
     expect(gone).toEqual(['ux2']);
@@ -564,7 +573,7 @@ test('obs_035 Revoke on a wall display asks twice, and arming another display di
     expect(gone, 'the first click sends nothing').toEqual([]);
     await b.click();
     await expect(b).toHaveText(armedLabel);
-    await expect(a).toHaveText('Revoke');
+    await expect(a).toHaveText('Revoke', { timeout: 1500 });
     await b.click();
     await expect(row('b')).toHaveCount(0);
     await expect(row('a')).toHaveCount(1);
@@ -649,7 +658,7 @@ const entry = (seq: number, over: Record<string, unknown>) => ({
 });
 const NEWER = [
   entry(5, { actor: 'alice', action: 'user.update', target: 'bob', remote: '192.0.2.10', detail: { role: { from: 'viewer', to: 'admin' } } }),
-  entry(4, { actor: 'token:grafana (owner: carol)', actorKind: 'token', action: 'token.create', target: 'grafana', remote: '198.51.100.7', reason: 'rotation due' }),
+  entry(4, { actor: 'token:grafana (owner: carol)', actorKind: 'token', action: 'token.create', target: 'grafana', remote: '198.51.100.7', reason: 'Rotation due' }),
   entry(3, { actor: 'setup-token', actorKind: 'system', action: 'auth.login', target: 'setup' }),
   entry(2, { actor: 'dave', action: 'auth.lockout', target: 'dave', remote: '203.0.113.9' }),
 ];

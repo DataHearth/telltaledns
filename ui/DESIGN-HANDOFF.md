@@ -180,7 +180,7 @@ browser tab). `python3 site/build.py --check` fails if the shapes of the four di
 four together.
 
 **Primitives** (global classes): `.page` (grid with gap), `.page-head`, `.row`, `.grid-2`,
-`.grid-3` (auto-fit responsive), `.card`, `.card-head`, `.muted`, `.small`, `.spacer`,
+`.card`, `.card-head`, `.muted`, `.small`, `.spacer`,
 buttons (`button`, `.primary`, `.danger`, `.link`), `.seg` (segmented control using
 `aria-pressed`), forms (`label.field`, `form.stack`), tables (`.table-wrap`, `th.num`/`td.num`,
 `td.name`), `.badge` with tones `ok|bad|warn|info`, `.notice` with tones, `.empty`, `.sr-only`.

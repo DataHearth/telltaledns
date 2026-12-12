@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// REQ: API-005 — the class that scopes a component's CSS is `_` and a short base-36 number, not `svelte-` and a hash of
+// REQ: API-005 — the class that ties a component's CSS to it is `_` and a short base-36 number, not `svelte-` and a hash of
 // the CSS: the same elements, selectors and look, with a class name of two or three characters in the script and in the
 // stylesheet. The number is the place of the file among the sorted `.svelte` files under `src/` that have a `<style>`
 // block, so two components never share one. No class in `src/` starts with `_`. A file this does not know keeps the

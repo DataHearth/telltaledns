@@ -837,6 +837,21 @@ fn drill_text(d: &telltale_api::model::DrillSummary) -> String {
     )
 }
 
+/// REQ: OBS-010 — `text` as a Slack-compatible sink wants message text: `&`, `<` and `>` written
+/// `&amp;`, `&lt;` and `&gt;`, as Slack's documentation asks, so a name is shown as it is written.
+fn slack_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The message for a destination: (body, content type, extra headers).
 fn render(
     d: &AlertDestination,
@@ -883,8 +898,12 @@ fn render(
             Vec::new(),
         ),
         AlertKind::Telegram => (format!("{title}\n{text}"), "text/plain", Vec::new()),
+        // REQ: OBS-010 — the `*` around the title are ours and stay markup; the text is escaped.
         AlertKind::Slack => (
-            serde_json::json!({ "text": format!("*{title}*\n{text}") }).to_string(),
+            serde_json::json!({
+                "text": format!("*{}*\n{}", slack_escape(&title), slack_escape(&text)),
+            })
+            .to_string(),
             "application/json",
             Vec::new(),
         ),
@@ -1900,7 +1919,9 @@ mod tests {
 
     #[test]
     fn obs_010_telegram_payload_preserves_text_and_checks_character_limit() {
-        let text = "é".repeat(4096);
+        // 4,096 characters, three of them the ones the Slack sink writes as entities: this body
+        // must carry them as they are.
+        let text = format!("{}<&>", "é".repeat(4093));
         let json: serde_json::Value =
             serde_json::from_str(&telegram_payload("-1001", &text).unwrap()).unwrap();
         assert_eq!(
@@ -2284,6 +2305,121 @@ mod tests {
             "pi",
         );
         assert!(body.contains("Resolved: upstreams: quad9"), "{body}");
+    }
+
+    /// A destination of `kind`, for the tests of what each kind sends.
+    fn dest_of(kind: AlertKind) -> AlertDestination {
+        AlertDestination {
+            name: telltale_config::SafeString::new("d").unwrap(),
+            kind,
+            url: telltale_config::SafeString::new("https://example.test/x").unwrap(),
+            chat_id: None,
+            bot_token_file: None,
+            token_file: None,
+            from: None,
+            to: Vec::new(),
+            username: None,
+            password_file: None,
+            tls_ca: None,
+        }
+    }
+
+    /// A notice whose subject and summary hold `<`, `>` and `&`, as a name may.
+    fn marked_up(firing: bool) -> Notice {
+        Notice {
+            rule: 0,
+            subject: "<https://example.invalid|label> <!channel>".into(),
+            summary: "&amp; a & b <!channel> <https://example.invalid|label>".into(),
+            firing,
+        }
+    }
+
+    /// REQ: OBS-010 — the text sent to a Slack-compatible sink has `&`, `<` and `>` escaped (`&`
+    /// first), so names are shown as written; the `*` around the title stay markup.
+    #[test]
+    fn obs_010_slack_text_escapes_ampersand_and_angle_brackets() {
+        let slack = dest_of(AlertKind::Slack);
+        let (body, ct, headers) = render(&slack, None, "upstreams", &marked_up(true), "pi");
+        assert_eq!(
+            body,
+            r#"{"text":"*upstreams: &lt;https://example.invalid|label&gt; &lt;!channel&gt;*\n&amp;amp; a &amp; b &lt;!channel&gt; &lt;https://example.invalid|label&gt;"}"#
+        );
+        assert_eq!((ct, headers.is_empty()), ("application/json", true));
+        let (body, _, _) = render(&slack, None, "upstreams", &marked_up(false), "pi");
+        assert_eq!(
+            body,
+            r#"{"text":"*Resolved: upstreams: &lt;https://example.invalid|label&gt; &lt;!channel&gt;*\nCleared: &amp;amp; a &amp; b &lt;!channel&gt; &lt;https://example.invalid|label&gt;"}"#
+        );
+        // Text with none of the three is sent as it is.
+        let plain = Notice {
+            subject: "quad9".into(),
+            summary: "quad9 is down".into(),
+            ..marked_up(true)
+        };
+        let (body, _, _) = render(&slack, None, "upstreams", &plain, "pi");
+        assert_eq!(body, r#"{"text":"*upstreams: quad9*\nquad9 is down"}"#);
+    }
+
+    /// REQ: OBS-010 — the webhook body carries the subject and the summary as they are.
+    #[test]
+    fn obs_010_webhook_body_keeps_text_as_written() {
+        let n = marked_up(true);
+        let (body, ct, headers) = render(&dest_of(AlertKind::Webhook), None, "upstreams", &n, "pi");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["subject"].as_str(), Some(n.subject.as_str()));
+        assert_eq!(v["summary"].as_str(), Some(n.summary.as_str()));
+        assert_eq!(v["rule"].as_str(), Some("upstreams"));
+        assert_eq!((ct, headers.is_empty()), ("application/json", true));
+    }
+
+    /// REQ: OBS-010 — ntfy gets the summary as its body and the title as a header, as they are.
+    #[test]
+    fn obs_010_ntfy_message_keeps_text_as_written() {
+        let n = marked_up(true);
+        let (body, ct, h) = render(&dest_of(AlertKind::Ntfy), None, "upstreams", &n, "pi");
+        assert_eq!((body.as_str(), ct), (n.summary.as_str(), "text/plain"));
+        assert!(h.contains(&(
+            "Title".into(),
+            "upstreams: <https://example.invalid|label> <!channel>".into()
+        )));
+    }
+
+    /// REQ: OBS-010 — Gotify's title and message are the title and the summary, as they are.
+    #[test]
+    fn obs_010_gotify_message_keeps_text_as_written() {
+        let n = marked_up(true);
+        let (body, ct, headers) = render(&dest_of(AlertKind::Gotify), None, "upstreams", &n, "pi");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["title"].as_str(),
+            Some("upstreams: <https://example.invalid|label> <!channel>")
+        );
+        assert_eq!(v["message"].as_str(), Some(n.summary.as_str()));
+        assert_eq!(
+            (v["priority"].as_i64(), ct, headers.is_empty()),
+            (Some(8), "application/json", true)
+        );
+    }
+
+    /// REQ: OBS-010 — Telegram's text is the title and the summary, as they are.
+    #[test]
+    fn obs_010_telegram_text_keeps_text_as_written() {
+        let n = marked_up(true);
+        let (body, ct, _) = render(&dest_of(AlertKind::Telegram), None, "upstreams", &n, "pi");
+        assert_eq!(
+            body,
+            "upstreams: <https://example.invalid|label> <!channel>\n\
+             &amp; a & b <!channel> <https://example.invalid|label>"
+        );
+        assert_eq!(ct, "text/plain");
+    }
+
+    /// REQ: OBS-010 — an email's text is the summary, as it is.
+    #[test]
+    fn obs_010_email_text_keeps_text_as_written() {
+        let n = marked_up(true);
+        let (body, ct, _) = render(&dest_of(AlertKind::Email), None, "upstreams", &n, "pi");
+        assert_eq!((body.as_str(), ct), (n.summary.as_str(), "text/plain"));
     }
 
     /// REQ: OBS-010 (ADR-179) — the destinations not to send to are those in effect whose

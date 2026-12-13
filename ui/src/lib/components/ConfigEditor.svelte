@@ -449,7 +449,7 @@
               <span class="multi" role="group" aria-label={f.label}>
                 {#each [...new Set([...(f.optionsFor?.(editing.values) ?? f.options ?? []), ...chosen])] as o (o)}
                   {@const arr = (editing.values[f.key] as string[] | undefined) ?? []}
-                  <label class="check" translate="no"
+                  <label class="check" translate={f.optionLabels ? undefined : 'no'}
                     ><input
                       type="checkbox"
                       checked={arr.includes(o)}

@@ -237,6 +237,41 @@ test('ups_013 unticking every backup of a saved group stores it without the key'
   }
 });
 
+// The options of a multi field are names (upstreams, lists, schedules): a browser's translator leaves them alone, and the pseudo-locale
+// rule skips them. A field whose options have a label map (Settings, Canary nodes) shows sentences instead: they stay translatable.
+test('ups_013 the options of a multi field are marked as names, and the labels of a field with a label map are not', async ({ page }) => {
+  await signIn(page);
+  const marks = (field: Locator) => field.locator('label.check').evaluateAll((l) => l.map((e) => e.getAttribute('translate')));
+  const form = await addForm(page);
+  await expect(backups(form).getByRole('checkbox', { name: 'spare-a' })).toBeVisible();
+  const names = await marks(backups(form));
+  expect(names.length, 'the options of the Backup upstreams field').toBeGreaterThanOrEqual(SPARE.length);
+  expect([...new Set(names)], 'translate on the options of the Backup upstreams field').toEqual(['no']);
+  // Settings, Cluster, Staged rollouts: "every node at site {site}" and "resolver pods (Kubernetes)" are sentences.
+  const node = (o: Record<string, unknown>) => ({
+    ephemeral: false, witness: false, protocol: 4, role: 'replica', thisNode: false, eligible: true, version: '0.4.0',
+    up: true, connected: true, link: 'inbound', lastSeenSecondsAgo: 1, rttMs: 3, configSeq: 9, configLag: 0, ready: true,
+    qps: 10, servfailPercent: 0, upstreamP90Ms: 12, uptimeSeconds: 3600, restarts: 0, ...o,
+  });
+  await page.route('**/api/v1/cluster', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true, clusterId: 'c1', name: 'home', thisNode: 'aaaa1111', newestConfigSeq: 9, healthy: true, checks: [],
+        events: [], conflicts: [], authority: 'api',
+        nodes: [node({ nodeId: 'aaaa1111', site: 'k8s', role: 'primary', thisNode: true, link: 'self' }), node({ nodeId: 'bbbb2222', site: 'pi' })],
+      },
+    }),
+  );
+  await page.goto('/#/settings?tab=cluster');
+  await page.getByTestId('editor-rollout').getByTestId('entry-row').getByRole('button', { name: 'Edit' }).click();
+  const canaries = page.getByRole('group', { name: 'Canary nodes', exact: true });
+  await expect(canaries.getByRole('checkbox', { name: 'pi (bbbb2222)' })).toBeVisible();
+  await expect(canaries.getByRole('checkbox', { name: 'every node at site pi' })).toBeVisible();
+  const labelled = await marks(canaries);
+  expect(labelled.length, 'the options of the Canary nodes field').toBeGreaterThanOrEqual(3);
+  expect([...new Set(labelled)], 'translate on the options of the Canary nodes field').toEqual([null]);
+});
+
 // ---- the Upstreams page
 
 test("ups_013 the Upstreams page lists a group's backups on a line of their own, in the order they are asked, and says when they are asked", async ({ page }) => {

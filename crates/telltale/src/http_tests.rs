@@ -60,6 +60,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
             0,
         )),
         drills: Arc::default(),
+        failover_tests: Arc::default(),
         readiness,
         metrics,
         cache: Arc::clone(&cache),
@@ -493,6 +494,51 @@ fn obs_011_group_on_backup_is_one_only_while_every_regular_member_is_benched() {
     assert!(
         !text.contains("telltale_upstream_group_backup_answers_total"),
         "{text}"
+    );
+}
+
+/// REQ: UPS-014, OBS-011 (ADR-277) — the seconds left of a failover test, per group with backups,
+/// read from the group's own deadline at the scrape: 0 while none runs, the seconds left (rounded
+/// up) while one does, 0 after it ends; the group does not count as running on its backups during
+/// a test (its regular member is closed); a node with no backup anywhere has no series.
+#[test]
+fn ups_014_the_failover_test_gauge_reads_the_groups_own_deadline() {
+    use telltale_upstream::{Endpoint, Group, Strategy, Upstream};
+    let series = "telltale_upstream_group_failover_test_seconds{group=\"g\"}";
+    let (group, _member) = backed_up_group();
+    let router = Router::from_groups(vec![Arc::clone(&group)]);
+    let scrape = || {
+        let mut w = PromWriter::new();
+        render_upstreams(&mut w, &router);
+        w.finish()
+    };
+    assert_eq!(sample_value(&scrape(), series), Some(0), "no test");
+    group
+        .begin_failover_test(Instant::now(), Duration::from_secs(60))
+        .unwrap();
+    let during = sample_value(&scrape(), series).unwrap();
+    assert!((59..=60).contains(&during), "{during}");
+    assert_eq!(
+        sample_value(&scrape(), "telltale_upstream_group_on_backup{group=\"g\"}"),
+        Some(0),
+        "a test is not the group running on its backups"
+    );
+    group.end_failover_test();
+    assert_eq!(sample_value(&scrape(), series), Some(0), "ended");
+
+    let ep = Endpoint::parse("udp://192.0.2.1:53").unwrap();
+    let lone = Arc::new(Upstream::new(1, "u1", ep, Duration::from_millis(400), 1).unwrap());
+    let plain = Router::from_groups(vec![Arc::new(Group::new(
+        "g",
+        vec![lone],
+        Strategy::Failover,
+    ))]);
+    let mut w = PromWriter::new();
+    render_upstreams(&mut w, &plain);
+    assert!(
+        !w.finish()
+            .contains("telltale_upstream_group_failover_test_seconds"),
+        "a group without backups has no series"
     );
 }
 

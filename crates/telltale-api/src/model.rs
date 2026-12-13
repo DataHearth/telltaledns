@@ -3253,6 +3253,150 @@ pub struct AffinityPage {
     pub caveat: String,
 }
 
+/// REQ: UPS-014 (ADR-277) — `POST /api/v1/nodes/{id}/failover-test`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FailoverTestRequest {
+    /// The upstream group to test: one with backup upstreams.
+    #[schema(example = "default")]
+    pub group: String,
+    /// How long, in seconds: 15 to 300 (default 60).
+    #[serde(default)]
+    #[schema(example = 60)]
+    pub for_secs: Option<u32>,
+    /// Why, in a few words (1 to 200 characters, one line); it shows in the audit log.
+    #[serde(default)]
+    #[schema(example = "do the backups answer?")]
+    pub reason: Option<String>,
+}
+
+/// REQ: UPS-014 (ADR-277) — one precondition of a failover test and whether it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverTestCheck {
+    /// `maintenance` (the node is not in maintenance), `no_test` (no test runs on the node),
+    /// `members_closed` (every regular upstream of the group has a closed breaker), or
+    /// `backup_closed` (at least one backup has a closed breaker).
+    #[schema(example = "members_closed")]
+    pub code: String,
+    pub ok: bool,
+    /// In one sentence.
+    pub detail: String,
+}
+
+/// REQ: UPS-014 (ADR-277) — a failover test started (or, with `dryRun`, what would happen).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverTestStart {
+    /// The test's ID (empty on a dry run).
+    pub id: String,
+    /// The node (its pod, site, or ID).
+    pub node: String,
+    pub group: String,
+    pub dry_run: bool,
+    /// When it started and ends (RFC 3339; on a dry run, as if now).
+    pub since: String,
+    pub until: String,
+    pub for_secs: u32,
+    /// The group's backup upstreams, in the order they are asked.
+    pub backups: Vec<String>,
+    /// The group's regular upstreams.
+    pub members: Vec<String>,
+    /// Every precondition (on a start, all hold).
+    pub checks: Vec<FailoverTestCheck>,
+    /// In plain words, what it will do.
+    pub preview: String,
+}
+
+/// REQ: UPS-014 (ADR-277) — the failover test running on a node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveFailoverTest {
+    pub id: String,
+    pub node: String,
+    pub group: String,
+    pub since: String,
+    pub until: String,
+    pub for_secs: u32,
+    pub seconds_left: u64,
+    pub backups: Vec<String>,
+    pub members: Vec<String>,
+    /// Who started it: the actor's name.
+    pub by: String,
+    /// Names the backups have answered so far.
+    pub backup_answers: u64,
+    /// In one line, for a banner.
+    pub status_line: String,
+}
+
+/// REQ: UPS-014 (ADR-277) — what one upstream of the group did during a failover test: the
+/// change of its own counters between the start and the end.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverTestUpstream {
+    pub name: String,
+    /// `backup` or `member`.
+    pub role: String,
+    /// Queries whose winning answer came from it (all groups it is in).
+    pub won: u64,
+    /// Failed attempts, and the same by kind (`timeout`, `network`, `bad_response`,
+    /// `unresolved`, `servfail`, `refused`, `other_rcode`; only the kinds that occurred).
+    pub failures: u64,
+    pub failures_by_kind: BTreeMap<String, u64>,
+    /// How often its circuit breaker opened.
+    pub opens: u64,
+    /// Whether its breaker opened during the test.
+    pub breaker_opened: bool,
+    /// Its smoothed latency at the end, in milliseconds (absent before any answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ewma_ms: Option<f64>,
+    /// Other groups it is a member or backup of: its counters count their queries too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_with: Vec<String>,
+}
+
+/// REQ: UPS-014 (ADR-277) — the result of a failover test: exact figures only (counters read at
+/// the start and the end), and sentences that say them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverTestResult {
+    pub id: String,
+    pub node: String,
+    pub group: String,
+    pub since: String,
+    pub ended: String,
+    pub for_secs: u32,
+    /// How long it ran, in seconds.
+    pub ran_secs: u64,
+    /// `expired` (its time ran out), `ended_early`, `config_changed` (the upstream, group, route
+    /// or listener settings changed), or `maintenance` (the node entered maintenance).
+    pub ended_by: String,
+    /// Who started it.
+    pub by: String,
+    /// Names the group's backups answered during the test.
+    pub backup_answers: u64,
+    /// Every regular upstream and backup of the group, in the order they are asked.
+    pub upstreams: Vec<FailoverTestUpstream>,
+    /// Whether a backup's circuit breaker opened during the test.
+    pub backup_breaker_opened: bool,
+    /// "A regular upstream answered N of M names while the backup was asked first."
+    pub household: String,
+    /// The result in a few sentences.
+    pub summary: String,
+}
+
+/// REQ: UPS-014 (ADR-277) — `GET /api/v1/nodes/{id}/failover-test`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverTestState {
+    pub node: String,
+    /// The test running now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<ActiveFailoverTest>,
+    /// The last five results the node kept in memory (a restart clears them), newest first.
+    pub recent: Vec<FailoverTestResult>,
+}
+
 /// REQ: OBS-015 — one condition behind [`Health`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -3849,8 +3993,8 @@ pub struct Annotation {
     pub t_unix_ms: u64,
     /// `config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,
     /// `maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,
-    /// `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or
-    /// `note`.
+    /// `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),
+    /// `failover_test.started`, `failover_test.ended` (UPS-014), or `note`.
     #[schema(example = "config.applied")]
     pub kind: String,
     /// What happened, in one sentence.

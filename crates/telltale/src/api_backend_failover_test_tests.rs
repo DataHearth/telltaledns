@@ -1,0 +1,500 @@
+// REQ: UPS-014 (ADR-277) — the failover test through the real routes, sign-in, backend and
+// controller, with `local_access_tests`' harness: who may start and end it, what each refusal
+// says, the audit entries of a start, an end, and a test nobody ended. The upstreams are TEST-NET-1
+// addresses (RFC 5737): nothing is sent to them.
+
+use std::time::{Duration, Instant};
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use telltale_upstream::{Endpoint, Group, Router, Strategy, Upstream};
+
+use super::local_access_tests::Node;
+use super::*;
+
+const URI: &str = "/api/v1/nodes/local/failover-test";
+
+fn upstream(id: u16, name: &str) -> Arc<Upstream> {
+    let ep = Endpoint::parse("udp://192.0.2.1:53").unwrap();
+    Arc::new(Upstream::new(id, name, ep, Duration::from_millis(400), 1).unwrap())
+}
+
+/// A node whose router has `default` (member `quad9`, backup `cloudflare`) and `plain` (one member).
+fn node() -> (Node, Arc<Group>, Arc<Upstream>, Arc<Upstream>) {
+    let n = Node::new(telltale_config::Config::default());
+    let (quad9, cloudflare) = (upstream(1, "quad9"), upstream(2, "cloudflare"));
+    let group = Arc::new(
+        Group::new("default", vec![Arc::clone(&quad9)], Strategy::Failover)
+            .with_backups(vec![Arc::clone(&cloudflare)]),
+    );
+    let plain = Arc::new(Group::new(
+        "plain",
+        vec![upstream(3, "google")],
+        Strategy::Failover,
+    ));
+    n.src.pipeline.reload(
+        Arc::new(Router::from_groups(vec![Arc::clone(&group), plain])),
+        crate::pipeline::Policy::default(),
+    );
+    (n, group, quad9, cloudflare)
+}
+
+fn body(secs: u32) -> Value {
+    json!({"group": "default", "forSecs": secs, "reason": "do the backups answer?"})
+}
+
+/// The audit entries whose action starts with `failover_test.`, newest first, `detail` as JSON.
+async fn audit(n: &Node) -> Vec<Value> {
+    let (s, v) = n
+        .send(
+            "GET",
+            "/api/v1/audit?limit=200&action=failover_test.",
+            &n.admin,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut item| {
+            if let Value::String(s) = &item["detail"]
+                && let Ok(parsed) = serde_json::from_str::<Value>(s)
+            {
+                item["detail"] = parsed;
+            }
+            item
+        })
+        .collect()
+}
+
+fn code(v: &Value) -> &str {
+    v["code"].as_str().unwrap_or_default()
+}
+
+/// REQ: UPS-014 (ADR-277) — an admin starts a test (201, the checks, the preview), a viewer reads it,
+/// a second start is refused (409 `failover_test_active`), the admin ends it (the result, with who
+/// started it), a second end finds nothing (404), and the results are read afterwards.
+#[tokio::test]
+async fn ups_014_the_failover_test_runs_over_http_from_start_to_end() {
+    let (n, _, _, _) = node();
+    let (s, v) = n.send("POST", URI, &n.admin, Some(body(15))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_owned();
+    assert_ne!(id, "");
+    assert_eq!(
+        (
+            v["group"].as_str(),
+            v["forSecs"].as_u64(),
+            v["dryRun"].as_bool()
+        ),
+        (Some("default"), Some(15), Some(false))
+    );
+    assert_eq!(v["backups"], json!(["cloudflare"]));
+    assert_eq!(v["members"], json!(["quad9"]));
+    assert_eq!(v["checks"].as_array().unwrap().len(), 4, "{v}");
+    assert!(
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["ok"] == true),
+        "{v}"
+    );
+    assert!(
+        v["preview"]
+            .as_str()
+            .unwrap()
+            .starts_with("For 15 seconds the group `default`"),
+        "{v}"
+    );
+
+    // A viewer reads it.
+    let (s, v) = n.send("GET", URI, &n.viewer, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["active"]["id"], id.as_str(), "{v}");
+    assert!(v["active"]["secondsLeft"].as_u64().unwrap() <= 15, "{v}");
+    assert!(
+        v["active"]["statusLine"]
+            .as_str()
+            .unwrap()
+            .contains("default"),
+        "{v}"
+    );
+    assert_eq!(v["recent"], json!([]));
+
+    // One at a time.
+    let (s, v) = n.send("POST", URI, &n.admin, Some(body(30))).await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::CONFLICT, "failover_test_active"),
+        "{v}"
+    );
+
+    // The audit log has the start, with what was asked and who asked.
+    let entries = audit(&n).await;
+    let start = entries
+        .iter()
+        .find(|e| e["action"] == "failover_test.start")
+        .unwrap_or_else(|| panic!("no start entry: {entries:?}"));
+    assert_eq!(start["detail"]["id"], id.as_str(), "{start}");
+    assert_eq!(start["detail"]["group"], "default", "{start}");
+    assert_eq!(start["detail"]["forSecs"], 15, "{start}");
+    assert_eq!(
+        start["detail"]["reason"], "do the backups answer?",
+        "{start}"
+    );
+    assert_eq!(start["detail"]["probes"], false, "{start}");
+    assert!(start["actor"].as_str().unwrap().contains("root"), "{start}");
+
+    // The admin ends it.
+    let (s, v) = n.send("DELETE", URI, &n.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["id"].as_str(), v["endedBy"].as_str(), v["group"].as_str()),
+        (Some(id.as_str()), Some("ended_early"), Some("default"))
+    );
+    let entries = audit(&n).await;
+    let end = entries
+        .iter()
+        .find(|e| e["action"] == "failover_test.end")
+        .unwrap_or_else(|| panic!("no end entry: {entries:?}"));
+    assert_eq!(
+        (
+            end["detail"]["id"].as_str(),
+            end["detail"]["endedBy"].as_str()
+        ),
+        (Some(id.as_str()), Some("ended_early")),
+        "{end}"
+    );
+    assert!(end["actor"].as_str().unwrap().contains("root"), "{end}");
+    let (s, v) = n.send("DELETE", URI, &n.admin, None).await;
+    assert_eq!((s, code(&v)), (StatusCode::NOT_FOUND, "not_found"), "{v}");
+
+    let (s, v) = n.send("GET", URI, &n.viewer, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["active"].is_null(), "{v}");
+    assert_eq!(v["recent"][0]["id"], id.as_str(), "{v}");
+}
+
+/// REQ: UPS-014 (ADR-277) — starting and ending is the admin's; an operator and a viewer are
+/// refused, a request without credentials is 401, anyone signed in reads the state, and an API
+/// token for agent tools is refused every one of the three until it has a permission of its own
+/// (it has none yet).
+#[tokio::test]
+async fn ups_014_only_an_admin_starts_or_ends_a_test_and_api_tokens_for_agent_tools_are_refused() {
+    let (n, _, _, _) = node();
+    for (who, creds) in [("operator", &n.operator), ("viewer", &n.viewer)] {
+        let (s, v) = n.send("POST", URI, creds, Some(body(15))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+        let (s, v) = n.send("DELETE", URI, creds, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+        let (s, v) = n.send("GET", URI, creds, None).await;
+        assert_eq!(s, StatusCode::OK, "{who} reads: {v}");
+    }
+    let none: super::local_access_tests::Creds = Vec::new();
+    let (s, _) = n.send("POST", URI, &none, Some(body(15))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    for (who, creds) in [
+        ("admin's tool token", &n.admin_agent),
+        ("operator's tool token", &n.operator_agent),
+    ] {
+        let (s, v) = n.send("POST", URI, creds, Some(body(15))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+        let (s, v) = n.send("DELETE", URI, creds, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+        let (s, v) = n.send("GET", URI, creds, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+    }
+    let (s, v) = n.send("GET", URI, &n.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["active"].is_null(), "nothing started: {v}");
+    assert!(audit(&n).await.is_empty(), "nothing was recorded");
+}
+
+/// REQ: UPS-014, OBS-015 (ADR-277) — a running test is not a health condition and not an upstream
+/// field: the health read has the same level and the same reasons as before the test, and neither
+/// it nor the upstream list mentions a test.
+#[tokio::test]
+async fn ups_014_a_running_test_adds_no_health_reason_and_no_upstream_field() {
+    let (n, _, _, _) = node();
+    let health = || async {
+        n.send("GET", "/api/v1/system/health", &n.viewer, None)
+            .await
+    };
+    let upstreams = || async { n.send("GET", "/api/v1/upstreams", &n.viewer, None).await };
+    let (s, before) = health().await;
+    assert_eq!(s, StatusCode::OK, "{before}");
+    let (s, v) = n.send("POST", URI, &n.admin, Some(body(15))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, during) = health().await;
+    assert_eq!(s, StatusCode::OK, "{during}");
+    assert_eq!(before["level"], during["level"], "{before} then {during}");
+    assert_eq!(
+        before["reasons"], during["reasons"],
+        "{before} then {during}"
+    );
+    let (s, list) = upstreams().await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    for (what, doc) in [("health", &during), ("upstreams", &list)] {
+        let text = doc.to_string().to_lowercase();
+        assert!(
+            !text.contains("failover test") && !text.contains("failover_test"),
+            "{what} says nothing of the test: {text}"
+        );
+    }
+    let (s, v) = n.send("DELETE", URI, &n.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, after) = health().await;
+    assert_eq!(s, StatusCode::OK, "{after}");
+    assert_eq!(before["reasons"], after["reasons"], "{before} then {after}");
+}
+
+/// REQ: UPS-014 (ADR-277) — the request is checked: the length 15 to 300 (the API's range; the
+/// engine caps at 300 too), the reason optional and one line, the group named and known and with
+/// backups, a field the request does not have is refused, the node known; an unknown query
+/// parameter changes nothing.
+#[tokio::test]
+async fn ups_014_requests_are_checked_over_http() {
+    let (n, group, _, _) = node();
+    for secs in [0, 14, 301, 100_000] {
+        let (s, v) = n.send("POST", URI, &n.admin, Some(body(secs))).await;
+        assert_eq!(
+            (s, code(&v)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "failover_test_request"),
+            "{secs}: {v}"
+        );
+        assert!(v["detail"].as_str().unwrap().contains("15 to 300"), "{v}");
+    }
+    for (what, b) in [
+        (
+            "a reason on two lines",
+            json!({"group": "default", "reason": "a\nb"}),
+        ),
+        (
+            "a reason too long",
+            json!({"group": "default", "reason": "x".repeat(201)}),
+        ),
+        ("a blank group", json!({"group": "  "})),
+        ("an unknown group", json!({"group": "nope"})),
+        ("a group without backups", json!({"group": "plain"})),
+    ] {
+        let (s, v) = n.send("POST", URI, &n.admin, Some(b)).await;
+        assert_eq!(
+            (s, code(&v)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "failover_test_request"),
+            "{what}: {v}"
+        );
+    }
+    for (what, b) in [
+        (
+            "a field the request doesn't have",
+            json!({"group": "default", "probes": true}),
+        ),
+        ("no group", json!({"forSecs": 30})),
+        (
+            "text for the length",
+            json!({"group": "default", "forSecs": "long"}),
+        ),
+    ] {
+        let (s, v) = n.send("POST", URI, &n.admin, Some(b)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{what}: {v}");
+    }
+    let (s, v) = n
+        .send(
+            "POST",
+            "/api/v1/nodes/nope/failover-test",
+            &n.admin,
+            Some(body(15)),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::NOT_FOUND, "node_unknown"),
+        "{v}"
+    );
+    let (s, v) = n
+        .send("GET", "/api/v1/nodes/nope/failover-test", &n.viewer, None)
+        .await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::NOT_FOUND, "node_unknown"),
+        "{v}"
+    );
+    assert!(
+        group.failover_test_left(Instant::now()).is_none(),
+        "no refusal started anything"
+    );
+    assert!(
+        audit(&n).await.is_empty(),
+        "no refusal was recorded as a start"
+    );
+
+    // The reason is optional; the default length is a minute; `simulate` is not a parameter here.
+    let (s, v) = n
+        .send(
+            "POST",
+            &format!("{URI}?simulate=true"),
+            &n.admin,
+            Some(json!({"group": "default"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["forSecs"], 60, "{v}");
+    assert!(
+        group.failover_test_left(Instant::now()).is_some(),
+        "it started for real"
+    );
+}
+
+/// REQ: UPS-014 (ADR-277) — each precondition that fails is 409 `failover_test_refused` with the
+/// check's sentence, in both a start and a dry run's list; a dry run is 200, starts nothing and
+/// records nothing.
+#[tokio::test]
+async fn ups_014_each_refusal_is_a_409_and_a_dry_run_lists_every_check() {
+    let (n, group, quad9, _) = node();
+    let now = Instant::now();
+    let open = |u: &Arc<Upstream>| {
+        for _ in 0..3 {
+            u.health.record(false, Duration::from_millis(1), now);
+        }
+    };
+
+    open(&quad9);
+    let (s, v) = n.send("POST", URI, &n.admin, Some(body(15))).await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::CONFLICT, "failover_test_refused"),
+        "{v}"
+    );
+    assert!(v["detail"].as_str().unwrap().contains("quad9"), "{v}");
+    let (s, v) = n
+        .send(
+            "POST",
+            &format!("{URI}?dryRun=true"),
+            &n.admin,
+            Some(body(15)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["dryRun"], true, "{v}");
+    assert_eq!(v["id"], "", "{v}");
+    let failing: Vec<_> = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["ok"] == false)
+        .map(|c| c["code"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(failing, ["members_closed"], "{v}");
+    assert!(group.failover_test_left(Instant::now()).is_none());
+
+    // The backup instead.
+    let (n2, group2, _, cloudflare2) = node();
+    open(&cloudflare2);
+    let (s, v) = n2.send("POST", URI, &n2.admin, Some(body(15))).await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::CONFLICT, "failover_test_refused"),
+        "{v}"
+    );
+    assert!(v["detail"].as_str().unwrap().contains("cloudflare"), "{v}");
+    assert!(group2.failover_test_left(Instant::now()).is_none());
+
+    // Maintenance.
+    let (n3, group3, _, _) = node();
+    n3.src
+        .maintenance
+        .start(crate::maintenance::Window {
+            until_ms: crate::maintenance::now_ms() + 60_000,
+            since_ms: crate::maintenance::now_ms(),
+            reason: "disk swap".into(),
+            by: "root".into(),
+            handover: false,
+            drill: None,
+        })
+        .unwrap();
+    let (s, v) = n3.send("POST", URI, &n3.admin, Some(body(15))).await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::CONFLICT, "failover_test_refused"),
+        "{v}"
+    );
+    assert!(v["detail"].as_str().unwrap().contains("maintenance"), "{v}");
+    assert!(group3.failover_test_left(Instant::now()).is_none());
+    for x in [&n, &n2, &n3] {
+        assert!(
+            audit(x).await.is_empty(),
+            "a refusal and a dry run leave no entry"
+        );
+    }
+}
+
+/// REQ: UPS-014 (ADR-277) — a test nobody ended is recorded as the system's end: the audit entry
+/// names the actor `failover test` of kind `system`, with how it ended (`expired`, or
+/// `config_changed` when the router was rebuilt).
+#[tokio::test]
+async fn ups_014_a_test_nobody_ended_is_recorded_by_the_system() {
+    let (n, _, _, _) = node();
+    let (s, v) = n.send("POST", URI, &n.admin, Some(body(15))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_owned();
+    let later = Instant::now() + Duration::from_secs(20);
+    let at_ms = crate::maintenance::now_ms() + 20_000;
+    assert!(!crate::failover_test::tick_for(&n.src, &id, later, at_ms).await);
+    let entries = audit(&n).await;
+    let end = entries
+        .iter()
+        .find(|e| e["action"] == "failover_test.end")
+        .unwrap_or_else(|| panic!("no end entry: {entries:?}"));
+    assert_eq!(end["actor"], "failover test", "{end}");
+    assert_eq!(end["actorKind"], "system", "{end}");
+    assert_eq!(end["detail"]["endedBy"], "expired", "{end}");
+    assert_eq!(end["detail"]["ranSecs"], 15, "{end}");
+    assert_eq!(end["detail"]["id"], id.as_str(), "{end}");
+
+    // A rebuilt router.
+    let (n, _, _, _) = node();
+    let (_, v) = n.send("POST", URI, &n.admin, Some(body(15))).await;
+    let id = v["id"].as_str().unwrap().to_owned();
+    let fresh = Arc::new(
+        Group::new("default", vec![upstream(1, "quad9")], Strategy::Failover)
+            .with_backups(vec![upstream(2, "cloudflare")]),
+    );
+    n.src.pipeline.reload(
+        Arc::new(Router::from_groups(vec![fresh])),
+        crate::pipeline::Policy::default(),
+    );
+    assert!(
+        !crate::failover_test::tick_for(&n.src, &id, Instant::now(), crate::maintenance::now_ms())
+            .await
+    );
+    let entries = audit(&n).await;
+    let end = entries
+        .iter()
+        .find(|e| e["action"] == "failover_test.end")
+        .unwrap_or_else(|| panic!("no end entry: {entries:?}"));
+    assert_eq!(end["actor"], "failover test", "{end}");
+    assert_eq!(end["detail"]["endedBy"], "config_changed", "{end}");
+    let (s, v) = n.send("GET", URI, &n.viewer, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["recent"][0]["endedBy"], "config_changed", "{v}");
+}
+
+/// REQ: UPS-014, OBS-033 (ADR-277) — the change markers' kinds are known to the annotations API: a
+/// read filtered by them is not a bad parameter.
+#[tokio::test]
+async fn ups_014_the_failover_test_markers_are_known_kinds() {
+    let (n, _, _, _) = node();
+    let (s, v) = n
+        .send(
+            "GET",
+            "/api/v1/annotations?kinds=failover_test.started,failover_test.ended",
+            &n.viewer,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}

@@ -624,7 +624,9 @@
               "upstream.breaker",
               "note",
               "drill.started",
-              "drill.ended"
+              "drill.ended",
+              "failover_test.started",
+              "failover_test.ended"
             ],
             "type": "string"
           },

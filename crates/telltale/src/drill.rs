@@ -651,7 +651,7 @@ fn checks(src: &Arc<Sources>, now: u64) -> Vec<DrillCheck> {
 }
 
 /// A cluster member as people know it: its pod, site, or ID.
-fn member_label(m: &telltale_cluster::net::Member) -> String {
+pub(crate) fn member_label(m: &telltale_cluster::net::Member) -> String {
     if !m.pod.is_empty() {
         m.pod.clone()
     } else if !m.site.is_empty() {

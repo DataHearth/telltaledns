@@ -2071,8 +2071,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // /listen-interfaces/default.
     // 124 with API-002's /presets/lists; 125 with OPS-004 (ADR-240)'s /outbound-proxy/default;
     // 126 with API-014 (ADR-268)'s /settings/export; 127 with its /settings/import; 128 with
-    // API-015's /reverse-dns/default.
-    assert_eq!(paths.len(), 128);
+    // API-015's /reverse-dns/default; 129 with UPS-014's /nodes/{id}/failover-test.
+    assert_eq!(paths.len(), 129);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -4180,6 +4180,106 @@ async fn clu_014_drill_requests_over_http() {
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     let (s, _, v) = send(&app, get("/api/v1/nodes/local/drill")).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+}
+
+// REQ: UPS-014 (ADR-277) — the failover test's requests are checked before the backend sees them
+// (a length outside 15 to 300, a reason on two lines, a field the request doesn't have, a blank group
+// are refused with the failover test's own codes and wording: nothing of a drill's), starting and
+// ending are the admin's (an operator and a viewer are 403, no credentials 401), reading is any
+// signed-in user's, an API token for agent tools is refused (it has no permission for it yet), and a
+// valid request reaches the backend (this test backend has no failover tests: 503).
+#[tokio::test]
+async fn ups_014_failover_test_requests_over_http() {
+    let (app, _) = app();
+    let operator = bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let viewer = bearer_for(&app, "vic", auth::Role::Viewer, "read");
+    let call = |method: &str, token: Option<&str>, body: Option<&str>| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri("/api/v1/nodes/local/failover-test");
+        if let Some(t) = token {
+            req = req.header("authorization", format!("Bearer {t}"));
+        }
+        match body {
+            Some(b) => req
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_owned()))
+                .unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        }
+    };
+    let code = |v: &serde_json::Value| v["code"].as_str().map(str::to_owned);
+    for (body, what) in [
+        (r#"{"group":"default","forSecs":301}"#, "301 s"),
+        (r#"{"group":"default","forSecs":14}"#, "14 s"),
+        (r#"{"group":"default","reason":"a\nb"}"#, "two lines"),
+        (r#"{"group":"  "}"#, "a blank group"),
+    ] {
+        let (s, _, v) = send(&app, call("POST", Some(&app.bearer), Some(body))).await;
+        assert_eq!(
+            (s, code(&v).as_deref()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("failover_test_request")
+            ),
+            "{what}: {v}"
+        );
+        let text = v.to_string();
+        assert!(!text.contains("drill"), "{what}: {text}");
+    }
+    let (_, _, v) = send(
+        &app,
+        call(
+            "POST",
+            Some(&app.bearer),
+            Some(r#"{"group":"default","forSecs":301}"#),
+        ),
+    )
+    .await;
+    assert!(v["hint"].as_str().unwrap().contains("15 to 300"), "{v}");
+    for body in [r#"{"group":"default","probes":true}"#, r#"{"forSecs":30}"#] {
+        let (s, _, v) = send(&app, call("POST", Some(&app.bearer), Some(body))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
+    }
+    let ok = r#"{"group":"default","forSecs":30,"reason":"do the backups answer?"}"#;
+    for (who, token) in [("operator", &operator), ("viewer", &viewer)] {
+        let (s, _, v) = send(&app, call("POST", Some(token), Some(ok))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+        let (s, _, v) = send(&app, call("DELETE", Some(token), None)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+    }
+    let (s, _, _) = send(&app, call("POST", None, Some(ok))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // The admin's valid request reaches the backend, which has none.
+    let (s, _, v) = send(&app, call("POST", Some(&app.bearer), Some(ok))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let (s, _, v) = send(&app, call("DELETE", Some(&app.bearer), None)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let (s, _, v) = send(&app, call("GET", Some(&viewer), None)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    // An API token for agent tools holds no permission for it yet.
+    let token = |scopes: &str| {
+        Request::post("/api/v1/tokens")
+            .header("cookie", &app.cookie)
+            .header("x-csrf-token", &app.csrf)
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"name":"ft-{}","kind":"agent","scopes":[{scopes}]}}"#,
+                scopes.len()
+            )))
+            .unwrap()
+    };
+    let (s, _, v) = send(
+        &app,
+        token(r#""ops:drill","ops:maintenance","analytics:read""#),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let agent = v["token"].as_str().unwrap().to_owned();
+    for method in ["POST", "DELETE", "GET"] {
+        let (s, _, v) = send(&app, call(method, Some(&agent), Some(ok))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "tool token {method}: {v}");
+    }
 }
 
 /// REQ: CLU-004, CLU-002 (ADR-174) — a backend whose federated reads wait on a gate, the way a

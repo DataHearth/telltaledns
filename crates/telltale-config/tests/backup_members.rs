@@ -243,3 +243,130 @@ fn ups_011_withholding_a_plugin_removes_it_from_backup_and_never_promotes_a_back
     let json = serde_json::to_value(onlyplug).unwrap();
     assert!(json.get("backup").is_none(), "an empty list isn't written");
 }
+
+// ---- `[[upstream]] max_backoff_secs` (UPS-006, ADR-276): the longest a benched upstream waits
+// before it is checked again.
+
+/// An upstream `x` with `max_backoff_secs = value` (as TOML text), alone in a configuration.
+fn one_upstream(extra: &str) -> String {
+    format!("[[upstream]]\nname = \"x\"\nurl = \"udp://192.0.2.9\"\n{extra}")
+}
+
+/// REQ: UPS-006 (ADR-276) — it is 300 when the key is left out, reads as written, and is not written
+/// while it is 300 (so a node that doesn't know the key reads what this one writes).
+#[test]
+fn ups_006_max_backoff_secs_defaults_to_300_and_is_not_written_while_300() {
+    let plain = load_str(&one_upstream("")).unwrap().config;
+    assert_eq!(plain.upstream[0].max_backoff_secs, 300);
+    let json = serde_json::to_value(&plain.upstream[0]).unwrap();
+    assert!(json.get("max_backoff_secs").is_none(), "{json}");
+
+    let said = load_str(&one_upstream("max_backoff_secs = 300\n"))
+        .unwrap()
+        .config;
+    let json = serde_json::to_value(&said.upstream[0]).unwrap();
+    assert!(json.get("max_backoff_secs").is_none(), "{json}");
+
+    let cfg = load_str(&one_upstream("max_backoff_secs = 30\n"))
+        .unwrap()
+        .config;
+    assert_eq!(cfg.upstream[0].max_backoff_secs, 30);
+    let json = serde_json::to_value(&cfg.upstream[0]).unwrap();
+    assert_eq!(json["max_backoff_secs"], serde_json::json!(30));
+    // The key reads again as it was written.
+    let back: telltale_config::Upstream = serde_json::from_value(json).unwrap();
+    assert_eq!(back.max_backoff_secs, 30);
+}
+
+/// REQ: UPS-006 (ADR-276) — 10 and 300 are in; everything else is refused with the key's path and
+/// what the key is, and nothing else in the configuration is said to be wrong.
+#[test]
+fn ups_006_max_backoff_secs_is_between_10_and_300() {
+    for ok in [10, 11, 60, 299, 300] {
+        let cfg = load_str(&one_upstream(&format!("max_backoff_secs = {ok}\n")));
+        assert_eq!(cfg.unwrap().config.upstream[0].max_backoff_secs, ok);
+    }
+    for bad in [0, 1, 9, 301, 3600, 4_000_000] {
+        let errs = errors(&one_upstream(&format!("max_backoff_secs = {bad}\n")));
+        assert_eq!(
+            errs,
+            [(
+                "upstream[0].max_backoff_secs".to_owned(),
+                "must be between 10 and 300 (seconds): the longest a benched upstream waits before it is checked again"
+                    .to_owned()
+            )],
+            "{bad}"
+        );
+    }
+    // A number that is not a whole number of seconds in range is not read at all.
+    for bad in ["-1", "30.5", "\"30\""] {
+        assert!(
+            load_str(&one_upstream(&format!("max_backoff_secs = {bad}\n"))).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+/// REQ: UPS-006, CLU-010 (ADR-276) — an upstream with the default is shared exactly as before (no key
+/// in the shared part), so a rolling upgrade is safe until the key is set; one that sets it shares it,
+/// and a node-only upstream never leaves the node.
+#[test]
+fn clu_010_max_backoff_secs_300_is_not_shared() {
+    let cfg = load_str(&one_upstream("")).unwrap().config;
+    let shared = serde_json::to_string(&telltale_config::shared::shared_part(&cfg)).unwrap();
+    assert!(!shared.contains("max_backoff_secs"), "{shared}");
+    let cfg = load_str(&one_upstream("max_backoff_secs = 300\n"))
+        .unwrap()
+        .config;
+    let shared = serde_json::to_string(&telltale_config::shared::shared_part(&cfg)).unwrap();
+    assert!(!shared.contains("max_backoff_secs"), "{shared}");
+
+    let cfg = load_str(&one_upstream("max_backoff_secs = 30\n"))
+        .unwrap()
+        .config;
+    let shared = telltale_config::shared::shared_part(&cfg);
+    assert_eq!(
+        shared["upstream"][0]["max_backoff_secs"],
+        serde_json::json!(30),
+        "an upstream that sets it shares it"
+    );
+    let local = load_str(&one_upstream("max_backoff_secs = 30\nnode_only = true\n"))
+        .unwrap()
+        .config;
+    let shared = serde_json::to_string(&telltale_config::shared::shared_part(&local)).unwrap();
+    assert!(
+        !shared.contains("max_backoff_secs"),
+        "a node-only upstream stays on its node: {shared}"
+    );
+}
+
+/// REQ: UPS-006, CLU-010 (ADR-276) — a version of the shared configuration that carries
+/// `max_backoff_secs` is read by a node that has the key, and refused by a node that doesn't: this
+/// stands in for the older node with the key's own rule (`deny_unknown_fields` on `[[upstream]]`).
+/// For an upstream stored through the web UI or the API that is worse than for a group: such a node
+/// skips the stored upstream (and every stored entry that names it fails), see the docs.
+#[test]
+fn clu_010_an_older_node_refuses_a_shared_max_backoff_secs() {
+    let own = load_str(&one_upstream("")).unwrap().config;
+    let primary = load_str(&one_upstream("max_backoff_secs = 30\n"))
+        .unwrap()
+        .config;
+    let shared = telltale_config::shared::shared_part(&primary);
+    let merged = telltale_config::shared::with_shared(&own, &shared).unwrap();
+    assert_eq!(merged.upstream[0].max_backoff_secs, 30);
+
+    // What an older node's upstream type does with the same text: a key it doesn't know is an error.
+    let mut text = shared["upstream"][0].clone();
+    text["not_a_key_of_an_older_version"] = serde_json::json!(1);
+    assert!(
+        serde_json::from_value::<telltale_config::Upstream>(text).is_err(),
+        "an unknown key in an upstream is refused (deny_unknown_fields)"
+    );
+    // And the same text is read by this version as it is.
+    assert_eq!(
+        serde_json::from_value::<telltale_config::Upstream>(shared["upstream"][0].clone())
+            .unwrap()
+            .max_backoff_secs,
+        30
+    );
+}

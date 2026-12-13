@@ -389,8 +389,8 @@ fn build_upstreams<'c>(
             self_probe: false,
             // REQ: UPS-009 (ADR-192)
             loop_tag: u.loop_tag,
-            // REQ: UPS-006 (ADR-276) — the configuration key follows; until then the default.
-            max_backoff: crate::health::MAX_BACKOFF,
+            // REQ: UPS-006 (ADR-276) — held to 10 s ..= 300 s again where the breaker is built.
+            max_backoff: Duration::from_secs(u64::from(u.max_backoff_secs)),
         };
         match Upstream::build(id, u.name.as_str(), ep, &opts, tls) {
             Ok(up) => {
@@ -896,6 +896,110 @@ members = ["plain", "tagged"]
         }
         // No upstream group at all: nothing for the query, and no claim of an upstream.
         assert!(!Router::default().unrouted_has_upstream());
+    }
+
+    /// REQ: UPS-006 (ADR-276) — the bounds the configuration allows for `max_backoff_secs` (10 and
+    /// 300) are the bounds the breaker holds the cap to: the first wait and the longest wait there
+    /// always was. A change to one without the other would let the validator accept a number the
+    /// breaker then moves, or refuse one it would have used.
+    #[test]
+    fn ups_006_the_configs_bounds_are_the_breakers_bounds() {
+        use std::time::Duration;
+
+        use crate::health::{BASE_BACKOFF, MAX_BACKOFF};
+
+        assert_eq!(
+            Duration::from_secs(u64::from(telltale_config::UPSTREAM_MAX_BACKOFF_SECS_MIN)),
+            BASE_BACKOFF
+        );
+        assert_eq!(
+            Duration::from_secs(u64::from(telltale_config::UPSTREAM_MAX_BACKOFF_SECS_MAX)),
+            MAX_BACKOFF
+        );
+        let cfg = telltale_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                "[[upstream]]\nname = \"plain\"\nurl = \"udp://192.0.2.3\"\n",
+            )
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .map_err(|e| format!("{e:?}"))
+            .unwrap()
+            .config;
+        assert_eq!(
+            Duration::from_secs(u64::from(cfg.upstream[0].max_backoff_secs)),
+            MAX_BACKOFF,
+            "the default is the longest wait, as it was"
+        );
+    }
+
+    /// REQ: UPS-006 (ADR-276) — each upstream's `max_backoff_secs` reaches that upstream's own
+    /// breaker, through the router a configuration builds: with 30 its benched waits are 10, 20, 30,
+    /// 30 s; with 10 they are 10 s each; left out (300) they double up to 5 minutes as before; and
+    /// one upstream's number is not another's. Synthetic instants, no sockets.
+    #[test]
+    fn ups_006_max_backoff_secs_reaches_the_upstreams_health() {
+        use std::time::{Duration, Instant};
+
+        use crate::health::{Admission, Breaker};
+
+        let cfg = telltale_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                r#"[[upstream]]
+name = "slow"
+url = "udp://192.0.2.1"
+max_backoff_secs = 30
+
+[[upstream]]
+name = "quick"
+url = "udp://192.0.2.2"
+max_backoff_secs = 10
+
+[[upstream]]
+name = "plain"
+url = "udp://192.0.2.3"
+
+[[upstream_group]]
+name = "default"
+members = ["slow", "quick", "plain"]
+"#,
+            )
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .map_err(|e| format!("{e:?}"))
+            .unwrap()
+            .config;
+        let router = Router::from_config(&cfg).unwrap();
+        let health = |name: &str| {
+            &router
+                .upstreams()
+                .iter()
+                .find(|u| u.name == name)
+                .unwrap()
+                .health
+        };
+        // The waits after the opening (10 s) and after each failed probe, to the cap.
+        let waits = |name: &str, expect: &[u64]| {
+            let h = health(name);
+            let t = Instant::now();
+            for _ in 0..3 {
+                h.record(false, Duration::from_millis(1), t);
+            }
+            assert_eq!(h.snapshot().breaker, Breaker::Open, "{name}");
+            let mut probe = t + Duration::from_secs(10);
+            for (i, secs) in expect.iter().enumerate() {
+                assert_eq!(h.admit(probe), Admission::Probe, "{name}: probe {i}");
+                h.record(false, Duration::from_millis(1), probe);
+                let wait = Duration::from_secs(*secs);
+                let early = probe + wait - Duration::from_millis(1);
+                assert_eq!(h.admit(early), Admission::No, "{name}: {secs} s");
+                probe += wait;
+            }
+        };
+        waits("slow", &[20, 30, 30, 30]);
+        waits("quick", &[10, 10, 10, 10]);
+        waits("plain", &[20, 40, 80, 160, 300, 300]);
     }
 
     /// REQ: UPS-007, OPS-009 (ADR-204) — for two configurations that differ only in `[[group]]`,

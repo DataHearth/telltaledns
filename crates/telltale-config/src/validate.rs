@@ -2127,6 +2127,20 @@ fn upstreams<'c>(cfg: &'c Config, r: &mut Report<'_>) -> HashSet<&'c str> {
         if u.pool_size == 0 {
             r.err(format!("{p}.pool_size"), "must be at least 1");
         }
+        // REQ: UPS-006 (ADR-276)
+        if !(crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MIN
+            ..=crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MAX)
+            .contains(&u.max_backoff_secs)
+        {
+            r.err(
+                format!("{p}.max_backoff_secs"),
+                format!(
+                    "must be between {} and {} (seconds): the longest a benched upstream waits before it is checked again",
+                    crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MIN,
+                    crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MAX
+                ),
+            );
+        }
         if u.tls_insecure_skip_verify {
             r.warn(format!(
                 "{p}.tls_insecure_skip_verify: certificate verification is DISABLED for upstream `{}`",

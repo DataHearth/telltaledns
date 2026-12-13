@@ -35,10 +35,11 @@ pub const CREDENTIAL_KINDS: [&str; 4] = ["upstream", "list", "forward", "alert_d
 /// The fields of an upstream that tune it and change nothing about where a stored header, argument
 /// or token is sent or what the server is trusted with: its name; the weight, timeout, pool size and
 /// idle timeout (numbers); its labels; the ECS setting (what the query says about the client); the
-/// loop-detection option (an EDNS option in the query); `node_only` (which nodes keep it); and how a
+/// loop-detection option (an EDNS option in the query); how long a benched upstream waits before it is
+/// checked again (`max_backoff_secs`, a number of seconds); `node_only` (which nodes keep it); and how a
 /// DoH query is sent (`doh_method`: GET or POST to the same address; `http_version`: HTTP/2 or 3 to
 /// the same server). A change to one of them may be written beside a hidden value.
-pub const UPSTREAM_TUNING: [&str; 11] = [
+pub const UPSTREAM_TUNING: [&str; 12] = [
     "name",
     "weight",
     "timeout_ms",
@@ -47,6 +48,7 @@ pub const UPSTREAM_TUNING: [&str; 11] = [
     "labels",
     "ecs",
     "loop_tag",
+    "max_backoff_secs",
     "node_only",
     "doh_method",
     "http_version",
@@ -2022,6 +2024,7 @@ mod tests {
             ("labels", json!(["a", "b"])),
             ("ecs", json!("strip")),
             ("loop_tag", json!(false)),
+            ("max_backoff_secs", json!(30)),
             ("node_only", json!(true)),
             ("doh_method", json!("get")),
             ("http_version", json!("2")),

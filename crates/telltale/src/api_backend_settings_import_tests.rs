@@ -1835,6 +1835,7 @@ const NOT_PATH_VALUED: &[&str] = &[
     "Upstream.relay",
     "Upstream.ecs",
     "Upstream.loop_tag",
+    "Upstream.max_backoff_secs",
     "Upstream.labels",
     "Upstream.recursive",
     "Upstream.node_only",

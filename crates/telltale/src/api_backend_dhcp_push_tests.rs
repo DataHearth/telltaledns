@@ -341,6 +341,97 @@ async fn api_010_dhcp_push_refuses_format_characters_in_a_host_name() {
     .expect("letters outside ASCII are fine");
 }
 
+// REQ: API-010, FLT-006 (ADR-248) — a host name is checked with the rule shared with every name
+// shown in the UI and in alerts (`routers::pushed::hides_text`): the first and the last character of
+// each class of characters that hide or reorder text, in the middle of a name, make the push a 400
+// that names the lease and keeps nothing. A name in another script, and the emoji presentation
+// selector, are kept as they came.
+#[tokio::test]
+async fn api_010_dhcp_push_refuses_each_class_of_hidden_character_in_a_host_name() {
+    // Controls, the soft hyphen, the grapheme joiner, the direction marks and separators, the
+    // fillers, the Khmer and Mongolian ones, the zero-width and format characters (the zero-width
+    // joiner and non-joiner included), the variation selectors, the byte order mark, the annotation
+    // marks, the shorthand and musical format characters, the tag characters and the three private
+    // use areas.
+    const HIDDEN: &str = "\u{7}\u{7f}\u{85}\u{9f}\u{ad}\u{34f}\u{61c}\u{115f}\u{1160}\u{17b4}\u{17b5}\
+        \u{180b}\u{180f}\u{200b}\u{200c}\u{200d}\u{200f}\u{2028}\u{2029}\u{202e}\u{2060}\
+        \u{2065}\u{2066}\u{206f}\u{3164}\u{fe00}\u{fe0d}\u{feff}\u{ffa0}\u{fff9}\
+        \u{fffb}\u{1bca0}\u{1bca3}\u{1d173}\u{1d17a}\
+        \u{e000}\u{f8ff}\u{e0000}\u{e007f}\u{f0000}\u{ffffd}\u{100000}\
+        \u{10fffd}";
+    let (n, b) = backend();
+    for c in HIDDEN.chars() {
+        let name = format!("a{c}b");
+        let e = b
+            .dhcp_leases_push(push(
+                "s",
+                vec![lease("aa:bb:cc:dd:ee:01", "10.0.0.1", Some(&name), 0)],
+            ))
+            .expect_err(&name);
+        assert!(format!("{e:?}").contains("hostname"), "{name:?}: {e:?}");
+    }
+    assert!(stored(&n, "s").is_none(), "nothing was kept");
+    for name in [
+        "Dad's phone \u{2764}\u{fe0f}",
+        "tv\u{fe0e}",
+        "Ноутбук Ани",
+        "我的电脑",
+        "جهاز المكتب",
+        "מחשב של דנה",
+        "büro-tv",
+        // Thai, Devanagari, Khmer, Mongolian and Hangul jamo letters are names.
+        "\u{e01}\u{e32}",
+        "\u{915}\u{93f}",
+        "\u{1780}\u{17b6}",
+        "\u{1820}",
+        "\u{1100}\u{1161}\u{11ab}",
+    ] {
+        b.dhcp_leases_push(push(
+            "s",
+            vec![lease("aa:bb:cc:dd:ee:01", "10.0.0.1", Some(name), 0)],
+        ))
+        .unwrap_or_else(|e| panic!("{name:?}: {e:?}"));
+        assert_eq!(
+            stored(&n, "s").unwrap()[0].2.as_deref(),
+            Some(name),
+            "the name is kept as it came"
+        );
+    }
+}
+
+// REQ: API-010 (ADR-248) — a pushed host name that holds a zero-width joiner or non-joiner is still
+// refused, though the places that show or keep a name allow them (Persian, Indic scripts, emoji
+// sequences): the whole push is a 400 that names the lease, and nothing of it is kept.
+#[tokio::test]
+async fn api_010_dhcp_push_still_refuses_a_joiner_or_non_joiner_in_a_host_name() {
+    let (n, b) = backend();
+    for name in [
+        // Persian with the zero-width non-joiner.
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        // The family emoji, and the technologist (a zero-width joiner between emoji).
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} phone",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+        // A Sinhala conjunct with the zero-width joiner.
+        "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+    ] {
+        let e = b
+            .dhcp_leases_push(push(
+                "s",
+                vec![
+                    lease("aa:bb:cc:dd:ee:01", "10.0.0.1", Some("plain"), 0),
+                    lease("aa:bb:cc:dd:ee:02", "10.0.0.2", Some(name), 0),
+                    lease("aa:bb:cc:dd:ee:03", "10.0.0.3", Some("other"), 0),
+                ],
+            ))
+            .expect_err(name);
+        assert!(
+            format!("{e:?}").contains("leases[1].hostname"),
+            "{name:?}: {e:?}"
+        );
+    }
+    assert!(stored(&n, "s").is_none(), "nothing was kept");
+}
+
 // REQ: API-010, FLT-006 (ADR-248) — the answer says whether the source identifies devices (it is
 // listed in `[clients] dhcp_push_sources`) and whether the set changed (the same list again is not
 // a change), and counts what was left out.

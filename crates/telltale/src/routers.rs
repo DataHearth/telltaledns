@@ -958,8 +958,9 @@ pub(crate) fn mikrotik_rows(body: &[u8]) -> Result<Vec<LeaseRow>, String> {
 /// the bound ones are connected; the static ones that aren't bound, with a name, last seen within
 /// `max_age` seconds (`None`: none of them), are the offline devices it knows, most recently seen
 /// first, at most [`OFFLINE_MAX`]. Disabled leases are skipped. A lease is named by its comment
-/// (its first line), else the host name the device sent, each without control characters and at
-/// most [`MIKROTIK_NAME_MAX`] bytes, and the router's names together within
+/// (its first line), else the host name the device sent, each without control characters or
+/// characters that hide or reorder text (`pushed::hides_text_shown`: the zero-width joiner and
+/// non-joiner are kept) and at most [`MIKROTIK_NAME_MAX`] bytes, and the router's names together within
 /// [`MIKROTIK_NAMES_BUDGET`] ([`fit_names`]). More than [`MIKROTIK_BOUND_MAX`] bound leases fail
 /// the read. A bound lease without its
 /// `active-address` or `active-mac-address` names its address but can't identify a device there
@@ -995,15 +996,20 @@ pub(crate) fn mikrotik_leases(rows: &[LeaseRow], max_age: Option<u64>) -> Result
         if ip.is_unspecified() {
             continue;
         }
-        // REQ: T8.2 (ADR-207, ADR-224) — control characters are dropped from a name, and a name
-        // over 253 bytes isn't used.
+        // REQ: T8.2 (ADR-207, ADR-224) — control characters and the characters that hide or reorder
+        // text (`pushed::hides_text_shown`; the zero-width joiner and non-joiner stay) are dropped
+        // from a name, and a name over 253 bytes isn't used.
         let name = [
             l.comment.as_deref().and_then(|c| c.lines().next()),
             l.host_name.as_deref(),
         ]
         .into_iter()
         .flatten()
-        .map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|s| {
+            s.chars()
+                .filter(|&c| !pushed::hides_text_shown(c))
+                .collect::<String>()
+        })
         .map(|s| s.trim().to_owned())
         .find(|s| !s.is_empty() && s.len() <= MIKROTIK_NAME_MAX);
         let dev = (mac.to_ascii_lowercase(), ip, name);

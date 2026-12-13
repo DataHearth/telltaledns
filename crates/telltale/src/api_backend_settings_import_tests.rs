@@ -1624,6 +1624,74 @@ async fn api_014_import_answers_cannot_drive_a_terminal() {
     assert_eq!(out.entries[1].outcome, "refused", "{:#?}", out.entries[1]);
 }
 
+/// REQ: API-014 (ADR-268) — a name or reason in an answer follows the rule shared by every name
+/// that is shown or kept (`routers::pushed::hides_text_shown`): the first and the last character
+/// of each class of characters that hide or reorder text are shown as `?`, every other character as
+/// it is (names in other scripts and the emoji presentation selector included).
+#[test]
+fn api_014_import_answers_show_each_class_of_hidden_character_as_a_question_mark() {
+    const HIDDEN: &str = "\u{7}\u{9f}\u{ad}\u{34f}\u{61c}\u{115f}\u{1160}\u{17b4}\u{17b5}\u{180b}\
+        \u{180f}\u{200b}\u{2029}\u{2060}\u{2065}\u{3164}\u{fe00}\u{fe0d}\
+        \u{feff}\u{ffa0}\u{fff9}\u{fffb}\u{1bca0}\u{1bca3}\u{1d173}\u{1d17a}\
+        \u{e000}\u{f8ff}\u{e0000}\u{e007f}\u{f0000}\
+        \u{ffffd}\u{100000}\u{10fffd}";
+    for c in HIDDEN.chars() {
+        assert_eq!(
+            settings_import::shown(&format!("a{c}b")),
+            "a?b",
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+    for name in [
+        "Dad's phone \u{2764}\u{fe0f}",
+        "Ноутбук Ани",
+        "我的电脑",
+        "جهاز المكتب",
+        "büro-tv",
+        // Thai, Devanagari, Khmer, Mongolian and Hangul jamo letters are names.
+        "\u{e01}\u{e32}",
+        "\u{915}\u{93f}",
+        "\u{1780}\u{17b6}",
+        "\u{1820}",
+        "\u{1100}\u{1161}\u{11ab}",
+    ] {
+        assert_eq!(settings_import::shown(name), name);
+    }
+    for c in '\0'..=char::MAX {
+        let s = c.to_string();
+        assert_eq!(
+            settings_import::shown(&s) != s,
+            crate::routers::pushed::hides_text_shown(c),
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+}
+
+/// REQ: API-014 (ADR-268) — an answer keeps the zero-width joiner and non-joiner, which carry
+/// meaning in Persian, Indic scripts and emoji sequences: such a name is shown as it is, and the
+/// other zero-width characters beside them are still shown as `?`.
+#[test]
+fn api_014_import_answers_keep_the_zero_width_joiner_and_non_joiner() {
+    for name in [
+        // Persian with the zero-width non-joiner.
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        // The family emoji, and the technologist (a zero-width joiner between emoji).
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} phone",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+        // A Sinhala conjunct with the zero-width joiner.
+        "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+    ] {
+        assert_eq!(settings_import::shown(name), name);
+    }
+    assert_eq!(
+        settings_import::shown("a\u{200c}b\u{200d}c"),
+        "a\u{200c}b\u{200d}c"
+    );
+    assert_eq!(settings_import::shown("a\u{200b}b\u{2060}c"), "a?b?c");
+}
+
 /// REQ: API-014 (ADR-268, review condition 6) — hostile text: very deep nesting and a very large
 /// number of tables are refused or read in bounded time and memory, on a thread with the stack the
 /// runtime's blocking threads have (toml 1.2.x's own limit is what keeps it from overflowing).

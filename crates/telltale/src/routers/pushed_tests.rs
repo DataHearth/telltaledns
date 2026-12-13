@@ -6,7 +6,9 @@
 
 use std::time::Instant;
 
-use super::pushed::{MAX_ENTRIES, MAX_SOURCES, PUSH_TTL, Refused, Row};
+use super::pushed::{
+    MAX_ENTRIES, MAX_SOURCES, PUSH_TTL, Refused, Row, hides_text, hides_text_shown,
+};
 use super::*;
 use crate::devices::{Names, PeerMacs, eligible, router_bindings};
 
@@ -615,4 +617,298 @@ async fn t8_2_the_task_folds_pushes_with_no_router_and_follows_the_listed_source
     .await;
     stop_tx.send(true).unwrap();
     task.await.unwrap();
+}
+
+// REQ: API-010, FLT-006 (ADR-248) — the rule for names shown in the UI and in alerts: `hides_text`
+// says which characters such a name may not hold (the ones that hide or reorder text). Each class
+// of character has a test of its own, with the character just below and just above each range.
+
+/// What the two lists before the shared rule refused, copied here so that no later edit of the rule
+/// can drop one: `invisible` of this module (beside `char::is_control`) and `ctl`'s `printable`.
+const OLD_LIST_OF_PUSHED_NAMES: &[(char, char)] = &[
+    ('\u{ad}', '\u{ad}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206f}'),
+    ('\u{feff}', '\u{feff}'),
+];
+const OLD_LIST_OF_THE_TERMINAL: &[(char, char)] = &[
+    ('\u{61c}', '\u{61c}'),
+    ('\u{200e}', '\u{200f}'),
+    ('\u{2028}', '\u{202e}'),
+    ('\u{2066}', '\u{2069}'),
+];
+
+/// Every character `lo..=hi` is refused, and the character just below and the one just above are
+/// not (a surrogate is no character: nothing is checked there).
+fn assert_range_refused(lo: char, hi: char) {
+    for c in lo..=hi {
+        assert!(hides_text(c), "U+{:04X} is allowed", u32::from(c));
+    }
+    let below = u32::from(lo).checked_sub(1).and_then(char::from_u32);
+    let above = char::from_u32(u32::from(hi) + 1);
+    for c in [below, above].into_iter().flatten() {
+        assert!(
+            !hides_text(c),
+            "U+{:04X}, next to U+{:04X}..=U+{:04X}, is refused",
+            u32::from(c),
+            u32::from(lo),
+            u32::from(hi)
+        );
+    }
+}
+
+#[test]
+fn flt_006_the_name_rule_still_refuses_what_both_old_lists_refused() {
+    for &(lo, hi) in OLD_LIST_OF_PUSHED_NAMES
+        .iter()
+        .chain(OLD_LIST_OF_THE_TERMINAL)
+    {
+        for c in lo..=hi {
+            assert!(
+                hides_text(c),
+                "U+{:04X} was refused before and is allowed",
+                u32::from(c)
+            );
+        }
+    }
+    for c in '\0'..=char::MAX {
+        if c.is_control() {
+            assert!(
+                hides_text(c),
+                "U+{:04X} is a control character",
+                u32::from(c)
+            );
+        }
+    }
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_c0_and_c1_controls() {
+    assert_range_refused('\u{0}', '\u{1f}');
+    assert_range_refused('\u{7f}', '\u{9f}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_arabic_letter_mark_and_the_line_and_paragraph_separators() {
+    assert_range_refused('\u{61c}', '\u{61c}');
+    // U+2028 and U+2029 sit in the range that ends at U+202E.
+    assert_range_refused('\u{2028}', '\u{202e}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_combining_grapheme_joiner() {
+    assert_range_refused('\u{34f}', '\u{34f}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_hangul_fillers_and_the_halfwidth_one() {
+    assert_range_refused('\u{115f}', '\u{1160}');
+    assert_range_refused('\u{3164}', '\u{3164}');
+    assert_range_refused('\u{ffa0}', '\u{ffa0}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_khmer_inherent_vowels() {
+    assert_range_refused('\u{17b4}', '\u{17b5}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_mongolian_selectors_and_vowel_separator() {
+    // U+180B..=U+180D the free variation selectors, U+180E the vowel separator, and U+180F, the
+    // fourth selector, which Unicode added later to the same run.
+    assert_range_refused('\u{180b}', '\u{180f}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_variation_selectors_but_keeps_the_emoji_pair() {
+    assert_range_refused('\u{fe00}', '\u{fe0d}');
+    // The text and the emoji presentation selectors stay allowed: "Dad's phone \u{2764}\u{fe0f}"
+    // is a name.
+    assert!(!hides_text('\u{fe0e}'));
+    assert!(!hides_text('\u{fe0f}'));
+    assert!(!"Dad's phone \u{2764}\u{fe0f}".chars().any(hides_text));
+    assert!(!"1\u{fe0f}\u{20e3}".chars().any(hides_text), "a keycap");
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_interlinear_annotation_marks() {
+    assert_range_refused('\u{fff9}', '\u{fffb}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_shorthand_format_letters() {
+    // U+1BCA0..=U+1BCA3: invisible format characters of the Duployan shorthand. The characters
+    // either side (U+1BC9F, a punctuation mark, and the unassigned U+1BCA4) stay allowed.
+    assert_range_refused('\u{1bca0}', '\u{1bca3}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_musical_beam_tie_slur_and_phrase_marks() {
+    // U+1D173..=U+1D17A: invisible format characters. The musical marks either side (U+1D172, a
+    // combining flag, and U+1D17B, a combining accent) are visible and stay allowed.
+    assert_range_refused('\u{1d173}', '\u{1d17a}');
+}
+
+/// The variation selectors supplement (U+E0100..=U+E01EF) is kept on purpose: Japanese names use
+/// it in ideographic variation sequences. A later change that refuses it has to change this test.
+#[test]
+fn flt_006_the_name_rule_keeps_the_variation_selectors_supplement() {
+    for c in '\u{e0100}'..='\u{e01ef}' {
+        assert!(!hides_text(c), "U+{:04X} is refused", u32::from(c));
+        assert!(!hides_text_shown(c), "U+{:04X} is refused", u32::from(c));
+    }
+    // The characters just outside it are unassigned and stay allowed, as before.
+    assert!(!hides_text('\u{e00ff}'));
+    assert!(!hides_text('\u{e01f0}'));
+    // A Japanese name with an ideographic variation sequence (U+845B U+E0101) is a name.
+    assert!(!"\u{845b}\u{e0101}\u{57ce}".chars().any(hides_text));
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_tag_characters() {
+    assert_range_refused('\u{e0000}', '\u{e007f}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_private_use_areas() {
+    assert_range_refused('\u{e000}', '\u{f8ff}');
+    // The character below U+E000 is a surrogate: the last one before it is U+D7FF.
+    assert!(!hides_text('\u{d7ff}'));
+    assert_range_refused('\u{f0000}', '\u{ffffd}');
+    assert_range_refused('\u{100000}', '\u{10fffd}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_format_characters_old_and_new() {
+    assert_range_refused('\u{ad}', '\u{ad}');
+    assert_range_refused('\u{200b}', '\u{200f}');
+    // U+2060..=U+2064 and U+2066..=U+206F were refused with U+2065, which is reserved and was
+    // never assigned, between them: one range now.
+    assert_range_refused('\u{2060}', '\u{206f}');
+    assert_range_refused('\u{feff}', '\u{feff}');
+}
+
+#[test]
+fn flt_006_the_name_rule_keeps_ordinary_names() {
+    for name in [
+        "laptop-7",
+        "my_host.lan",
+        "tv 2",
+        "Büro café",
+        "Ноутбук Ани",
+        "我的电脑",
+        "日本語の名前",
+        // Right-to-left letters are names; only the direction-control characters are refused.
+        "جهاز المكتب",
+        "מחשב של דנה",
+        "Dad's phone \u{2764}\u{fe0f}",
+        "tv\u{fe0e}",
+        "\u{1f44d}\u{1f3fd}",
+        "1\u{fe0f}\u{20e3}",
+        "no\u{a0}break",
+        // Letters of scripts that sit next to refused characters: Thai (U+0E01), Devanagari
+        // (U+0915), Khmer (U+1780), the Mongolian letter A (U+1820), and the Hangul jamo a syllable
+        // is made of (U+1100, U+1161, U+11AB), which are not the fillers (U+115F, U+1160).
+        "\u{e01}\u{e32}",
+        "\u{915}\u{93f}",
+        "\u{1780}\u{17b6}",
+        "\u{1820}",
+        "\u{1100}\u{1161}\u{11ab}",
+    ] {
+        assert!(
+            !name.chars().any(hides_text),
+            "{name:?} holds a refused character"
+        );
+        assert!(
+            !name.chars().any(hides_text_shown),
+            "{name:?} holds a refused character"
+        );
+    }
+}
+
+/// REQ: API-010, FLT-006, API-014, T8.2 — the rule for the places that show or keep a name
+/// (`hides_text_shown`) is the rule for a pushed name without the zero-width joiner and
+/// non-joiner, which carry meaning in Persian, Indic scripts and emoji sequences: they differ on
+/// exactly U+200C and U+200D, over every character there is.
+#[test]
+fn flt_006_the_shown_rule_differs_from_the_pushed_rule_on_the_joiner_and_non_joiner_only() {
+    let differ: Vec<char> = ('\0'..=char::MAX)
+        .filter(|&c| hides_text(c) != hides_text_shown(c))
+        .collect();
+    assert_eq!(differ, ['\u{200c}', '\u{200d}']);
+    for c in differ {
+        assert!(
+            hides_text(c),
+            "U+{:04X} is allowed for a push",
+            u32::from(c)
+        );
+        assert!(!hides_text_shown(c), "U+{:04X} is refused", u32::from(c));
+    }
+    // The other zero-width and format characters are refused by both.
+    for c in [
+        '\u{ad}', '\u{200b}', '\u{200e}', '\u{200f}', '\u{2060}', '\u{2061}', '\u{2064}',
+        '\u{feff}',
+    ] {
+        assert!(
+            hides_text(c) && hides_text_shown(c),
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+}
+
+/// REQ: API-010, FLT-006, API-014, T8.2 — the names that need a joiner are names for the rule of
+/// the places that show or keep a name, and are refused for a push: Persian with the zero-width
+/// non-joiner, the family emoji and the technologist, an Indic conjunct with the zero-width joiner.
+#[test]
+fn flt_006_the_shown_rule_keeps_the_names_that_need_a_joiner() {
+    for name in [
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} phone",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+        "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+    ] {
+        assert!(
+            !name.chars().any(hides_text_shown),
+            "{name:?} holds a refused character"
+        );
+        assert!(
+            name.chars().any(hides_text),
+            "{name:?} is allowed for a push"
+        );
+    }
+}
+
+/// The set of characters refused, spelled out one more time: every character that is not in it is
+/// allowed, so a range that grew by a typo is found here.
+#[test]
+fn flt_006_the_name_rule_refuses_exactly_the_listed_characters() {
+    const REFUSED: &[(char, char)] = &[
+        ('\u{ad}', '\u{ad}'),
+        ('\u{34f}', '\u{34f}'),
+        ('\u{61c}', '\u{61c}'),
+        ('\u{115f}', '\u{1160}'),
+        ('\u{17b4}', '\u{17b5}'),
+        ('\u{180b}', '\u{180f}'),
+        ('\u{200b}', '\u{200f}'),
+        ('\u{2028}', '\u{202e}'),
+        ('\u{2060}', '\u{206f}'),
+        ('\u{3164}', '\u{3164}'),
+        ('\u{fe00}', '\u{fe0d}'),
+        ('\u{feff}', '\u{feff}'),
+        ('\u{ffa0}', '\u{ffa0}'),
+        ('\u{fff9}', '\u{fffb}'),
+        ('\u{1bca0}', '\u{1bca3}'),
+        ('\u{1d173}', '\u{1d17a}'),
+        ('\u{e000}', '\u{f8ff}'),
+        ('\u{e0000}', '\u{e007f}'),
+        ('\u{f0000}', '\u{ffffd}'),
+        ('\u{100000}', '\u{10fffd}'),
+    ];
+    for c in '\0'..=char::MAX {
+        let listed = c.is_control() || REFUSED.iter().any(|&(lo, hi)| (lo..=hi).contains(&c));
+        assert_eq!(hides_text(c), listed, "U+{:04X}", u32::from(c));
+    }
 }

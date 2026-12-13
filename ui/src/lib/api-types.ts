@@ -8961,8 +8961,8 @@ export interface components {
              */
             kind: string;
             /**
-             * @description The entry's name as the file writes it, with control characters and text-direction controls
-             *     shown as `?`.
+             * @description The entry's name as the file writes it, with control characters and invisible or
+             *     reordering characters shown as `?`.
              */
             name: string;
             /**

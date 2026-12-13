@@ -22894,7 +22894,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The entry's name as the file writes it, with control characters and text-direction controls\nshown as `?`."
+            "description": "The entry's name as the file writes it, with control characters and invisible or\nreordering characters shown as `?`."
           },
           "origin": {
             "type": [

@@ -4128,8 +4128,8 @@ pub struct SettingsImportEntry {
     /// `upstream`, `upstream_group`, `list`, `schedule`, `group`, `client`, `record`, `forward`,
     /// `rule` or `anomaly_mute`.
     pub kind: String,
-    /// The entry's name as the file writes it, with control characters and text-direction controls
-    /// shown as `?`.
+    /// The entry's name as the file writes it, with control characters and invisible or
+    /// reordering characters shown as `?`.
     pub name: String,
     /// `add` (it would be, or was, added), `unchanged` (the same entry is stored here already),
     /// `conflict` (an entry of this name exists and is not the same: nothing is replaced),

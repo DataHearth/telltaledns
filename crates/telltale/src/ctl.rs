@@ -11,6 +11,8 @@ use std::sync::Arc;
 use clap::Subcommand;
 use serde_json::{Value, json};
 
+use crate::routers::pushed::hides_text_shown;
+
 /// Most bytes one answer may have.
 const MAX_ANSWER: u64 = 32 << 20;
 
@@ -278,21 +280,13 @@ fn list_now_line(v: &Value) -> String {
 
 /// `text` without control characters (each is shown as `?`), so it can't move the cursor or
 /// change the terminal, and without the characters that reorder or hide the text around them: the
-/// bidirectional embeddings, overrides and isolates (U+202A-202E, U+2066-2069), the direction marks
-/// (U+061C, U+200E, U+200F) and the line and paragraph separators (U+2028, U+2029).
+/// rule shared by every name that is shown or kept ([`hides_text_shown`]), which covers the
+/// bidirectional embeddings, overrides and isolates, the direction marks, the line and paragraph
+/// separators, the zero-width and other format characters and the private use areas. The
+/// zero-width joiner and non-joiner are kept.
 fn printable(text: &str) -> String {
     text.chars()
-        .map(|c| {
-            let reorders = matches!(
-                c,
-                '\u{061C}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-            );
-            if c.is_control() || reorders { '?' } else { c }
-        })
+        .map(|c| if hides_text_shown(c) { '?' } else { c })
         .collect()
 }
 

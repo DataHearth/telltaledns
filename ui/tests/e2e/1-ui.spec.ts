@@ -2485,6 +2485,22 @@ test('obs_010 alerts page: destinations, test, rules', async () => {
 
     await rules.getByTestId('entry-row').filter({ hasText: 'ui-disk' }).getByRole('button', { name: 'Remove' }).click();
     await expect(rules.getByTestId('entry-row').filter({ hasText: 'ui-disk' })).toHaveCount(0);
+
+    // ADR-278: the form offers the two kinds for a group on its backup and a group that is down.
+    await rules.getByRole('button', { name: 'Add rule' }).click();
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('ui-group');
+    const when = page.getByLabel('When', { exact: true });
+    await expect(when.locator('option[value="group_on_backup"]')).toHaveCount(1);
+    await expect(when.locator('option[value="upstream_group_down"]')).toHaveCount(1);
+    await when.selectOption('upstream_group_down');
+    await page.getByRole('group', { name: 'Send to' }).getByLabel('ui-hook').check();
+    await page.getByRole('spinbutton', { name: 'For at least (seconds)' }).fill('30');
+    await page.getByRole('button', { name: 'Check' }).click();
+    await page.getByRole('button', { name: 'Apply' }).click();
+    const groupRow = rules.getByTestId('entry-row').filter({ hasText: 'ui-group' });
+    await expect(groupRow).toContainText('upstream_group_down → ui-hook');
+    await groupRow.getByRole('button', { name: 'Remove' }).click();
+    await expect(groupRow).toHaveCount(0);
     await row.getByRole('button', { name: 'Remove' }).click();
     await expect(row).toHaveCount(0);
   } finally {

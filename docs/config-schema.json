@@ -746,6 +746,16 @@
           "const": "upstream_down"
         },
         {
+          "description": "REQ: OBS-010, UPS-013 (ADR-278) — a group's regular upstreams are all benched and one of its\nbackups answers (one alert per node and group). A node on an earlier version refuses a\nshared configuration with a rule of this kind.",
+          "type": "string",
+          "const": "group_on_backup"
+        },
+        {
+          "description": "REQ: OBS-010, UPS-013 (ADR-278) — nothing in a group answers: its regular upstreams and its\nbackups are all benched, or a group without backups has all its upstreams benched (one alert\nper node and group). A node on an earlier version refuses a shared configuration with a\nrule of this kind.",
+          "type": "string",
+          "const": "upstream_group_down"
+        },
+        {
           "description": "A cluster node isn't connected (one alert per node).",
           "type": "string",
           "const": "node_down"

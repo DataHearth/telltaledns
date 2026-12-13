@@ -420,6 +420,9 @@ fn record_delivery(sources: &crate::http::Sources, destination: &str, r: &Result
 
 /// What `rule` sees now, read from `b` (blocking: run it on a blocking thread). `pending`:
 /// agents' plans waiting for approval on this node, as `(id, summary)`.
+///
+/// `health`: the cluster's health, read at most once per round and only for a rule that wants it
+/// (REQ: OBS-010, ADR-278), so every rule of a round sees the same reasons.
 #[allow(clippy::too_many_lines)] // one arm per condition
 fn observe(
     b: &dyn Backend,
@@ -427,6 +430,7 @@ fn observe(
     now: u64,
     pending: &[(String, String)],
     m: &Paused,
+    health: &std::cell::OnceCell<telltale_api::model::Health>,
 ) -> Observed {
     let node_label = |n: &telltale_api::model::ClusterNode| {
         if let Some(pod) = n.pod.as_ref().filter(|p| !p.is_empty()) {
@@ -541,6 +545,17 @@ fn observe(
                 (u.name, s)
             })
             .collect(),
+        // REQ: OBS-010, UPS-013, OBS-015 (ADR-278) — the Health page's reasons of the same names,
+        // for the whole cluster: one alert per node and group, read from one memoized read of the
+        // cluster's health per round (a round without a rule of either kind makes none).
+        AlertWhen::GroupOnBackup | AlertWhen::UpstreamGroupDown => {
+            let code = if rule.when == AlertWhen::GroupOnBackup {
+                "group_on_backup"
+            } else {
+                "upstream_group_down"
+            };
+            group_alerts(&health.get_or_init(|| b.health()).reasons, code, m)
+        }
         AlertWhen::NodeDown => {
             let c = b.cluster();
             c.nodes
@@ -804,6 +819,55 @@ pub(crate) fn drill_reports(b: &dyn Backend, now: u64) -> Observed {
         })
         .map(|d| (d.id.clone(), drill_text(&d)))
         .collect()
+}
+
+/// REQ: OBS-010, UPS-013 (ADR-278) — bounds on text taken from other nodes: the reasons of one kind
+/// read from one node, a node's name and a group's name (in characters), and a message (in
+/// characters). A node on another build says what it says; the alert never grows with it.
+const GROUP_REASONS_PER_NODE: usize = 64;
+const GROUP_NAME_CHARS: usize = 100;
+const GROUP_MESSAGE_CHARS: usize = 300;
+
+/// At most `n` characters of `s`, cut on a character boundary.
+fn first_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// REQ: OBS-010, UPS-013, OPS-010, CLU-004 (ADR-278) — what a rule on `group_on_backup` or
+/// `upstream_group_down` sees: the reasons of that code in the cluster's health, one alert per node
+/// and group (`{node}|{group}`, `this node` outside a cluster). The text is the reason's own, with
+/// the node in front in a cluster; it names groups and upstreams and never reads an upstream's
+/// address. A group that is missing or isn't a text (a node on another build) is replaced by the
+/// code. Nodes in maintenance are left out, as `probe_failing` leaves them out.
+fn group_alerts(reasons: &[telltale_api::model::HealthReason], code: &str, m: &Paused) -> Observed {
+    let mut per_node: HashMap<&str, usize> = HashMap::new();
+    let mut out = Observed::new();
+    for r in reasons.iter().filter(|r| r.code == code) {
+        let node = r.node.as_deref().unwrap_or("this node");
+        if m.label(node) {
+            continue;
+        }
+        let taken = per_node.entry(node).or_insert(0);
+        if *taken >= GROUP_REASONS_PER_NODE {
+            continue;
+        }
+        *taken += 1;
+        let group = match r.params.get("group") {
+            Some(telltale_api::health_overview::CodedParam::Text(g)) => g.as_str(),
+            _ => code,
+        };
+        let node_part = first_chars(node, GROUP_NAME_CHARS);
+        let summary = if r.node.is_some() {
+            format!("{node_part}: {}", r.summary)
+        } else {
+            r.summary.clone()
+        };
+        out.push((
+            format!("{node_part}|{}", first_chars(group, GROUP_NAME_CHARS)),
+            first_chars(&summary, GROUP_MESSAGE_CHARS),
+        ));
+    }
+    out
 }
 
 /// REQ: API-002, FLT-004 (ADR-261) — the `upstream_down` alert's sentence. It goes to a webhook, a
@@ -1345,8 +1409,10 @@ pub(crate) async fn run(
             let in_maintenance = Arc::clone(&paused);
             let pending = pending_plans(&sources);
             let observed = tokio::task::spawn_blocking(move || {
+                // REQ: OBS-010 (ADR-278) — one read of the cluster's health for the whole round.
+                let health = std::cell::OnceCell::new();
                 rs.iter()
-                    .map(|r| observe(b.as_ref(), r, now, &pending, &in_maintenance))
+                    .map(|r| observe(b.as_ref(), r, now, &pending, &in_maintenance, &health))
                     .collect::<Vec<_>>()
             })
             .await
@@ -1559,8 +1625,18 @@ mod tests {
             },
             probes: Vec::new(),
             findings: vec![finding("beacon", false), finding("chatty_loop", true)],
+            reads: StubReads::default(),
         };
-        let o = |w: AlertWhen| observe(&b, &rule(w, 0), 1000, &[], &Paused::default());
+        let o = |w: AlertWhen| {
+            observe(
+                &b,
+                &rule(w, 0),
+                1000,
+                &[],
+                &Paused::default(),
+                &std::cell::OnceCell::default(),
+            )
+        };
         let anomaly = o(AlertWhen::Anomaly);
         let chatty = o(AlertWhen::ChattyLoop);
         assert_eq!(anomaly.len(), 1, "{anomaly:?}");
@@ -1614,8 +1690,18 @@ mod tests {
             },
             probes: Vec::new(),
             findings: vec![sweep],
+            reads: StubReads::default(),
         };
-        let o = |w: AlertWhen| observe(&b, &rule(w, 0), 1000, &[], &Paused::default());
+        let o = |w: AlertWhen| {
+            observe(
+                &b,
+                &rule(w, 0),
+                1000,
+                &[],
+                &Paused::default(),
+                &std::cell::OnceCell::default(),
+            )
+        };
         let anomaly = o(AlertWhen::Anomaly);
         assert_eq!(anomaly.len(), 1, "{anomaly:?}");
         assert!(anomaly[0].0.starts_with("reverse_sweep|192.168.1.30|"));
@@ -1651,14 +1737,36 @@ mod tests {
         );
     }
 
+    /// What a [`Stub`] answers for the upstreams and the cluster's health, and how many times the
+    /// health was read.
+    #[derive(Default)]
+    struct StubReads {
+        upstreams: Vec<telltale_api::model::UpstreamInfo>,
+        reasons: Vec<telltale_api::model::HealthReason>,
+        health_reads: std::sync::atomic::AtomicUsize,
+    }
+
     /// A read model with a cluster view and probes, nothing else.
     struct Stub {
         view: telltale_api::model::ClusterView,
         probes: Vec<telltale_api::model::ProbeResult>,
         findings: Vec<telltale_api::model::AnomalyFinding>,
+        reads: StubReads,
     }
 
     impl Backend for Stub {
+        fn health(&self) -> telltale_api::model::Health {
+            self.reads
+                .health_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            telltale_api::model::Health {
+                level: "degraded".into(),
+                reasons: self.reads.reasons.clone(),
+                checked_at: String::new(),
+                missing_nodes: Vec::new(),
+                maintenance: Vec::new(),
+            }
+        }
         fn system_info(&self) -> telltale_api::model::SystemInfo {
             unreachable!("not read by these rules")
         }
@@ -1715,7 +1823,7 @@ mod tests {
             Vec::new()
         }
         fn upstreams(&self) -> Vec<telltale_api::model::UpstreamInfo> {
-            Vec::new()
+            self.reads.upstreams.clone()
         }
     }
 
@@ -1761,8 +1869,18 @@ mod tests {
             },
             probes: Vec::new(),
             findings: Vec::new(),
+            reads: StubReads::default(),
         };
-        let o = |b: &Stub, w: AlertWhen| observe(b, &rule(w, 0), 1000, &[], &Paused::default());
+        let o = |b: &Stub, w: AlertWhen| {
+            observe(
+                b,
+                &rule(w, 0),
+                1000,
+                &[],
+                &Paused::default(),
+                &std::cell::OnceCell::default(),
+            )
+        };
         let subjects = |found: &Observed| found.iter().map(|(x, _)| x.clone()).collect::<Vec<_>>();
         let connected = stub(vec![me.clone(), replica.clone(), witness.clone()]);
         assert_eq!(
@@ -1837,6 +1955,7 @@ mod tests {
             view: view(maint),
             probes: vec![probe("pi2"), probe("k3s")],
             findings: Vec::new(),
+            reads: StubReads::default(),
         };
         let rules = vec![
             rule(AlertWhen::NodeDown, 60),
@@ -1846,7 +1965,16 @@ mod tests {
         let seen = |backend: &Stub, paused: &Paused| -> Vec<Observed> {
             rules
                 .iter()
-                .map(|r| observe(backend, r, 1000, &[], paused))
+                .map(|r| {
+                    observe(
+                        backend,
+                        r,
+                        1000,
+                        &[],
+                        paused,
+                        &std::cell::OnceCell::default(),
+                    )
+                })
                 .collect()
         };
         let subjects = |o: &Observed| o.iter().map(|(x, _)| x.clone()).collect::<Vec<_>>();
@@ -2723,10 +2851,20 @@ mod tests {
                 view: view(r),
                 probes: Vec::new(),
                 findings: Vec::new(),
+                reads: StubReads::default(),
             };
             rules
                 .iter()
-                .map(|x| observe(&b, x, 1000, &[], &Paused::default()))
+                .map(|x| {
+                    observe(
+                        &b,
+                        x,
+                        1000,
+                        &[],
+                        &Paused::default(),
+                        &std::cell::OnceCell::default(),
+                    )
+                })
                 .collect()
         };
         let mut e = Engine::default();
@@ -2752,5 +2890,1023 @@ mod tests {
             again.iter().any(|n| n.rule == 0 && n.subject == "1.9"),
             "{again:?}"
         );
+    }
+
+    // ---- ADR-278: the kinds `group_on_backup` and `upstream_group_down` ----
+
+    use telltale_api::health_overview::CodedParam;
+    use telltale_api::model::{HealthReason, UpstreamInfo};
+
+    /// A regular member of `group`.
+    fn member(name: &str, breaker: &str, group: &str) -> UpstreamInfo {
+        UpstreamInfo {
+            id: 1,
+            name: name.into(),
+            endpoint: format!("udp://{name}"),
+            groups: vec![group.to_owned()],
+            backup_groups: Vec::new(),
+            breaker: breaker.into(),
+            requests: 0,
+            failures: 0,
+            failures_by_kind: telltale_api::model::FailureKinds::default(),
+            latency_ewma_ms: 0.0,
+        }
+    }
+
+    /// A backup of `group`, a member of none.
+    fn backup(name: &str, breaker: &str, group: &str) -> UpstreamInfo {
+        UpstreamInfo {
+            groups: Vec::new(),
+            backup_groups: vec![group.to_owned()],
+            ..member(name, breaker, group)
+        }
+    }
+
+    /// The reasons a node with `ups` raises, worked out by the code the Health page uses, as the
+    /// cluster's health lists them (`node`: the label a cluster gives them; `None`: a node on its
+    /// own).
+    fn reasons_of(ups: &[UpstreamInfo], node: Option<&str>) -> Vec<HealthReason> {
+        let l = crate::health::Local {
+            serving: true,
+            upstreams: ups,
+            recent: &[],
+            lists: None,
+            disk_used_percent: None,
+            probes: &[],
+            cert_warn_days: 14,
+            kubernetes_stale_s: None,
+            kubernetes_missing_s: None,
+            history: None,
+            unrouted_without_upstream: false,
+        };
+        crate::health::local_reasons(&l)
+            .into_iter()
+            .map(|mut r| {
+                r.node = node.map(str::to_owned);
+                r
+            })
+            .collect()
+    }
+
+    /// A reason as a node on any build may send it.
+    fn reason_from(
+        code: &str,
+        node: Option<&str>,
+        params: &[(&str, CodedParam)],
+        summary: &str,
+    ) -> HealthReason {
+        HealthReason {
+            level: "degraded".into(),
+            code: code.into(),
+            summary: summary.into(),
+            params: params
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+            node: node.map(str::to_owned),
+            link: None,
+        }
+    }
+
+    fn plain_view() -> telltale_api::model::ClusterView {
+        telltale_api::model::ClusterView {
+            enabled: false,
+            cluster_id: None,
+            name: None,
+            this_node: None,
+            newest_config_seq: 0,
+            healthy: true,
+            checks: Vec::new(),
+            nodes: Vec::new(),
+            events: Vec::new(),
+            authority: None,
+            conflicts: Vec::new(),
+            failover: None,
+            source: None,
+            host: None,
+            rollout: None,
+        }
+    }
+
+    /// A node on its own with these upstreams, whose health lists what they raise.
+    fn alone(ups: Vec<UpstreamInfo>) -> Stub {
+        let reasons = reasons_of(&ups, None);
+        Stub {
+            view: plain_view(),
+            probes: Vec::new(),
+            findings: Vec::new(),
+            reads: StubReads {
+                upstreams: ups,
+                reasons,
+                ..StubReads::default()
+            },
+        }
+    }
+
+    /// A cluster whose health lists exactly `reasons` (and whose own upstreams are `ups`).
+    fn cluster_saying(reasons: Vec<HealthReason>, ups: Vec<UpstreamInfo>) -> Stub {
+        Stub {
+            view: plain_view(),
+            probes: Vec::new(),
+            findings: Vec::new(),
+            reads: StubReads {
+                upstreams: ups,
+                reasons,
+                ..StubReads::default()
+            },
+        }
+    }
+
+    /// One round of `rules` over `b`, as `run` makes it: one memo of the health for all of them.
+    fn round(b: &Stub, rules: &[AlertRule], paused: &Paused) -> Vec<Observed> {
+        let health = std::cell::OnceCell::new();
+        rules
+            .iter()
+            .map(|r| observe(b, r, 1000, &[], paused, &health))
+            .collect()
+    }
+
+    /// A round at `at`, taken through the engine.
+    fn play(e: &mut Engine, at: u64, rules: &[AlertRule], b: &Stub) -> Vec<Notice> {
+        let paused = Paused::default();
+        e.step_with(at, rules, &round(b, rules, &paused), &paused)
+    }
+
+    fn names(o: &Observed) -> Vec<&str> {
+        o.iter().map(|(s, _)| s.as_str()).collect()
+    }
+
+    const ON_BACKUP: &str = "group default is running on its backup cloudflare: every regular member is benched (quad9)";
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — `group_on_backup` goes out once the group has run on its
+    /// backup for `for_secs`, says what the Health page says, and resolves when a member closes.
+    #[test]
+    fn obs_010_group_on_backup_alerts_after_for_and_resolves_when_a_member_closes() {
+        let rules = [rule(AlertWhen::GroupOnBackup, 60)];
+        let on_backup = alone(vec![
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let healthy = alone(vec![
+            member("quad9", "closed", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let mut e = Engine::default();
+        assert!(play(&mut e, 1000, &rules, &on_backup).is_empty(), "not yet");
+        assert!(
+            play(&mut e, 1030, &rules, &on_backup).is_empty(),
+            "still not"
+        );
+        let fired = |firing: bool| Notice {
+            rule: 0,
+            subject: "this node|default".into(),
+            summary: ON_BACKUP.into(),
+            firing,
+        };
+        assert_eq!(play(&mut e, 1060, &rules, &on_backup), vec![fired(true)]);
+        assert!(play(&mut e, 1090, &rules, &on_backup).is_empty(), "once");
+        assert_eq!(play(&mut e, 1120, &rules, &healthy), vec![fired(false)]);
+    }
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a group without a backup whose only member is benched
+    /// raises `upstream_group_down` and not `group_on_backup`; `upstream_down` still names the
+    /// member: the two messages are both kept.
+    #[test]
+    fn obs_010_upstream_group_down_for_a_sole_member_with_no_backup() {
+        let b = alone(vec![member("quad9", "open", "default")]);
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamGroupDown, 0),
+            rule(AlertWhen::UpstreamDown, 0),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(o[0], Observed::new(), "no backup answers");
+        assert_eq!(
+            o[1],
+            [(
+                "this node|default".to_owned(),
+                "no upstream in group default is answering (quad9): its devices' lookups fail"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            names(&o[2]),
+            ["quad9"],
+            "the member is still an upstream_down"
+        );
+    }
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a group on its backup that loses the backup too: the first
+    /// alert resolves at once and the second goes out after its own `for_secs`.
+    #[test]
+    fn obs_010_group_on_backup_becomes_upstream_group_down_when_the_backup_is_benched_too() {
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 60),
+            rule(AlertWhen::UpstreamGroupDown, 60),
+        ];
+        let on_backup = alone(vec![
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let all_down = alone(vec![
+            member("quad9", "open", "default"),
+            backup("cloudflare", "open", "default"),
+        ]);
+        let mut e = Engine::default();
+        assert_eq!(play(&mut e, 1000, &rules, &on_backup), Vec::<Notice>::new());
+        let n = play(&mut e, 1060, &rules, &on_backup);
+        assert_eq!((n.len(), n[0].rule, n[0].firing), (1, 0, true));
+        // The backup goes too: the first resolves now, the second has not waited yet.
+        let n = play(&mut e, 1090, &rules, &all_down);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert_eq!((n[0].rule, n[0].firing), (0, false), "{n:?}");
+        assert_eq!(n[0].summary, ON_BACKUP, "the text it went out with");
+        assert!(
+            play(&mut e, 1120, &rules, &all_down).is_empty(),
+            "30 s of 60"
+        );
+        let n = play(&mut e, 1150, &rules, &all_down);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert_eq!((n[0].rule, n[0].firing), (1, true), "{n:?}");
+        assert_eq!(n[0].subject, "this node|default");
+        assert_eq!(
+            n[0].summary,
+            "no upstream in group default is answering (quad9, cloudflare): its devices' lookups fail"
+        );
+    }
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a group of two members on its backup raises
+    /// `group_on_backup` once for the group and `upstream_down` for each member that is down: the
+    /// kinds add to each other, as the monitoring guide says ("a group on its backup also raises
+    /// `upstream_down` for the member that is down"), and `upstream_down` skips none of them.
+    #[test]
+    fn obs_010_a_group_on_its_backup_still_raises_upstream_down_for_each_member_that_is_down() {
+        let b = alone(vec![
+            member("quad9", "open", "default"),
+            member("adguard", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamDown, 0),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(
+            names(&o[0]),
+            ["this node|default"],
+            "once for the group: {o:?}"
+        );
+        assert_eq!(
+            names(&o[1]),
+            ["quad9", "adguard"],
+            "each member that is down: {o:?}"
+        );
+        // Taken through the engine, the group's message and the two members' go out together.
+        let mut e = Engine::default();
+        let n = play(&mut e, 1000, &rules, &b);
+        let sent: Vec<(usize, &str, bool)> = n
+            .iter()
+            .map(|n| (n.rule, n.subject.as_str(), n.firing))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (0, "this node|default", true),
+                (1, "quad9", true),
+                (1, "adguard", true)
+            ]
+        );
+    }
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a group with a member that still answers raises neither
+    /// kind: the benched member is an `upstream_down` and nothing more.
+    #[test]
+    fn obs_010_a_group_with_a_closed_member_raises_neither() {
+        let b = alone(vec![
+            member("quad9", "open", "default"),
+            member("cloudflare", "closed", "default"),
+            backup("pub", "closed", "default"),
+        ]);
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamGroupDown, 0),
+            rule(AlertWhen::UpstreamDown, 0),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(o[0], Observed::new());
+        assert_eq!(o[1], Observed::new());
+        assert_eq!(names(&o[2]), ["quad9"]);
+    }
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a backup that is benched while the members answer is
+    /// only an `upstream_down`: knowing it before it is needed is what that kind is for.
+    #[test]
+    fn obs_010_a_benched_backup_with_an_answering_member_raises_only_upstream_down() {
+        let b = alone(vec![
+            member("quad9", "closed", "default"),
+            backup("pub", "open", "default"),
+        ]);
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamGroupDown, 0),
+            rule(AlertWhen::UpstreamDown, 0),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(o[0], Observed::new());
+        assert_eq!(o[1], Observed::new());
+        assert_eq!(names(&o[2]), ["pub"]);
+    }
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a condition that clears for one round starts the wait
+    /// again: a member that flaps faster than `for_secs` never sends a message.
+    #[test]
+    fn obs_010_group_alerts_start_over_when_the_condition_clears_for_one_round() {
+        let rules = [rule(AlertWhen::GroupOnBackup, 60)];
+        let on_backup = alone(vec![
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let healthy = alone(vec![
+            member("quad9", "closed", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let mut e = Engine::default();
+        assert_eq!(play(&mut e, 1000, &rules, &on_backup), Vec::<Notice>::new());
+        assert_eq!(play(&mut e, 1030, &rules, &on_backup), Vec::<Notice>::new());
+        assert!(
+            play(&mut e, 1045, &rules, &healthy).is_empty(),
+            "cleared once"
+        );
+        assert!(
+            play(&mut e, 1075, &rules, &on_backup).is_empty(),
+            "the wait begins again"
+        );
+        assert!(
+            play(&mut e, 1105, &rules, &on_backup).is_empty(),
+            "30 s of 60"
+        );
+        assert_eq!(
+            play(&mut e, 1135, &rules, &on_backup).len(),
+            1,
+            "60 s from 1075"
+        );
+    }
+
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a member that is half-open counts as benched, as it does
+    /// in the Health page, so the moments its breaker is probed don't resolve the alert (and
+    /// start the wait again); `upstream_down` still follows the open state only.
+    #[test]
+    fn obs_010_half_open_counts_as_benched_for_the_group_alerts() {
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 60),
+            rule(AlertWhen::UpstreamDown, 0),
+        ];
+        let open = alone(vec![
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let probing = alone(vec![
+            member("quad9", "half_open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let o = round(&probing, &rules, &Paused::default());
+        assert_eq!(o[0].len(), 1, "benched while probed: {o:?}");
+        assert_eq!(o[1], Observed::new(), "upstream_down follows `open` only");
+        let mut e = Engine::default();
+        assert_eq!(play(&mut e, 1000, &rules[..1], &open), Vec::<Notice>::new());
+        assert!(
+            play(&mut e, 1030, &rules[..1], &probing).is_empty(),
+            "no reset"
+        );
+        let n = play(&mut e, 1060, &rules[..1], &open);
+        assert_eq!(n.len(), 1, "fires 60 s after the first round: {n:?}");
+    }
+
+    /// REQ: OPS-010 (ADR-118, ADR-278) — a node in maintenance raises no group alert, and one that
+    /// was firing resolves with "(maintenance)", as the other per-node kinds do.
+    #[test]
+    fn ops_010_group_alerts_skip_nodes_in_maintenance() {
+        use telltale_api::model::{ClusterNode, ClusterView, NodeMaintenance};
+        let node = |id: &str| ClusterNode {
+            node_id: id.into(),
+            site: id.into(),
+            connected: true,
+            up: true,
+            ..ClusterNode::default()
+        };
+        let mut pi2 = node("pi2");
+        pi2.maintenance = Some(NodeMaintenance {
+            until: "2026-10-09T14:00:00Z".into(),
+            reason: "SD card swap".into(),
+            by: "alice".into(),
+            seconds_left: 1800,
+            ..NodeMaintenance::default()
+        });
+        let mut me = node("pi");
+        me.this_node = true;
+        let view = ClusterView {
+            enabled: true,
+            nodes: vec![me, pi2],
+            ..plain_view()
+        };
+        let ups = [
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ];
+        let b = cluster_saying(
+            [Some("pi"), Some("pi2")]
+                .into_iter()
+                .flat_map(|n| reasons_of(&ups, n))
+                .collect(),
+            Vec::new(),
+        );
+        let rules = [rule(AlertWhen::GroupOnBackup, 0)];
+        let quiet = Paused::default();
+        let both = round(&b, &rules, &quiet);
+        assert_eq!(names(&both[0]), ["pi|default", "pi2|default"]);
+        let mut e = Engine::default();
+        assert_eq!(e.step_with(1000, &rules, &both, &quiet).len(), 2);
+        // pi2 enters maintenance: its alert resolves with the note, pi's stays.
+        let paused = Paused::new(&view, None, "pi");
+        let during = round(&b, &rules, &paused);
+        assert_eq!(names(&during[0]), ["pi|default"]);
+        let n = e.step_with(1030, &rules, &during, &paused);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(!n[0].firing && n[0].subject == "pi2|default", "{n:?}");
+        assert!(n[0].summary.ends_with("(maintenance)"), "{n:?}");
+    }
+
+    /// REQ: OBS-010, CLU-002 (ADR-278) — in a cluster each node's group is its own alert, named by
+    /// the node, and the message starts with the node.
+    #[test]
+    fn clu_002_two_nodes_on_backup_send_two_alerts() {
+        let ups = [
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ];
+        let mut reasons = reasons_of(&ups, Some("pi"));
+        reasons.extend(reasons_of(&ups, Some("hall")));
+        let b = cluster_saying(reasons, Vec::new());
+        let o = round(&b, &[rule(AlertWhen::GroupOnBackup, 0)], &Paused::default());
+        assert_eq!(
+            o[0],
+            [
+                ("pi|default".to_owned(), format!("pi: {ON_BACKUP}")),
+                ("hall|default".to_owned(), format!("hall: {ON_BACKUP}")),
+            ]
+        );
+    }
+
+    /// REQ: OBS-010, CLU-002 (ADR-278) — one node on its backup is one alert, about that node.
+    #[test]
+    fn clu_002_one_node_on_backup_alerts_for_that_node_only() {
+        let bad = [
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ];
+        let fine = [
+            member("quad9", "closed", "default"),
+            backup("cloudflare", "closed", "default"),
+        ];
+        let mut reasons = reasons_of(&fine, Some("pi"));
+        reasons.extend(reasons_of(&bad, Some("hall")));
+        let b = cluster_saying(reasons, Vec::new());
+        let o = round(&b, &[rule(AlertWhen::GroupOnBackup, 0)], &Paused::default());
+        assert_eq!(names(&o[0]), ["hall|default"]);
+    }
+
+    /// REQ: OBS-010 (ADR-278) — a reason from a node on another build may have no `group` or a
+    /// `group` that is not a text: the subject names the reason's code in its place.
+    #[test]
+    fn obs_010_a_group_that_is_not_text_falls_back_to_the_code() {
+        let b = cluster_saying(
+            vec![
+                reason_from(
+                    "group_on_backup",
+                    Some("pi"),
+                    &[],
+                    "a group is on its backup",
+                ),
+                reason_from(
+                    "group_on_backup",
+                    Some("hall"),
+                    &[("group", CodedParam::Int(7))],
+                    "a group is on its backup",
+                ),
+                reason_from(
+                    "upstream_group_down",
+                    None,
+                    &[("group", CodedParam::Text("lan".into()))],
+                    "nothing answers",
+                ),
+            ],
+            Vec::new(),
+        );
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamGroupDown, 0),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(names(&o[0]), ["pi|group_on_backup", "hall|group_on_backup"]);
+        assert_eq!(
+            names(&o[1]),
+            ["this node|lan"],
+            "a node on its own: no node, no prefix"
+        );
+        assert_eq!(o[1][0].1, "nothing answers");
+    }
+
+    /// REQ: OBS-010 (ADR-278) — text and counts taken from other nodes are bounded: a node's name
+    /// and a group's name at 100 characters each, a message at 300, and 64 reasons of a kind from
+    /// one node (another node's are still read).
+    #[test]
+    fn obs_010_text_taken_from_other_nodes_is_bounded() {
+        let long_node = "n".repeat(150);
+        let long_group = "é".repeat(150);
+        let summary = "ü".repeat(400);
+        let one = reason_from(
+            "group_on_backup",
+            Some(long_node.as_str()),
+            &[("group", CodedParam::Text(long_group))],
+            &summary,
+        );
+        let o = round(
+            &cluster_saying(vec![one], Vec::new()),
+            &[rule(AlertWhen::GroupOnBackup, 0)],
+            &Paused::default(),
+        );
+        let (subject, text) = &o[0][0];
+        assert_eq!(subject.chars().count(), 100 + 1 + 100, "{subject}");
+        assert_eq!(text.chars().count(), 300, "the whole message is cut");
+        assert!(
+            text.starts_with(&format!("{}: ", "n".repeat(100))),
+            "{text}"
+        );
+
+        let many = |node: &str, count: usize| -> Vec<HealthReason> {
+            (0..count)
+                .map(|i| {
+                    reason_from(
+                        "group_on_backup",
+                        Some(node),
+                        &[("group", CodedParam::Text(format!("g{i}")))],
+                        "on its backup",
+                    )
+                })
+                .collect()
+        };
+        let mut reasons = many("pi", 70);
+        reasons.extend(many("hall", 3));
+        let o = round(
+            &cluster_saying(reasons, Vec::new()),
+            &[rule(AlertWhen::GroupOnBackup, 0)],
+            &Paused::default(),
+        );
+        assert_eq!(o[0].len(), 64 + 3, "{}", o[0].len());
+        assert_eq!(o[0][63].0, "pi|g63");
+        assert_eq!(
+            o[0][64].0, "hall|g0",
+            "another node's reasons are still taken"
+        );
+    }
+
+    /// REQ: OBS-010, CLU-004 (ADR-278) — the cluster's health is read once for a round that has a
+    /// rule of either kind, however many, and not at all for a round that has none.
+    #[test]
+    fn obs_010_one_health_read_per_round_for_the_group_rules() {
+        let b = alone(vec![
+            member("quad9", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let reads = || {
+            b.reads
+                .health_reads
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamGroupDown, 0),
+            rule(AlertWhen::GroupOnBackup, 120),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(reads(), 1, "three rules, one read");
+        assert_eq!(o[0].len(), 1, "and the answer is used: {o:?}");
+        assert_eq!(o[2], o[0]);
+        let others = [
+            rule(AlertWhen::UpstreamDown, 0),
+            rule(AlertWhen::Maintenance, 0),
+            rule(AlertWhen::NodeDown, 0),
+        ];
+        round(&b, &others, &Paused::default());
+        assert_eq!(reads(), 1, "a round without a group rule reads nothing");
+        // A new round, a new read.
+        round(&b, &rules[..1], &Paused::default());
+        assert_eq!(reads(), 2);
+    }
+
+    /// REQ: OBS-010, API-002, FLT-004 (ADR-261, ADR-278) — the group alerts name groups and
+    /// upstreams and never an address: an upstream whose address holds a login and a query key is not
+    /// shown, in the subject or the text, while `upstream_down` still names it with them hidden.
+    #[test]
+    fn obs_010_group_alert_text_names_no_address() {
+        let mut quad9 = member("quad9", "open", "default");
+        quad9.endpoint = "https://u:SECRET4@dns.example/dns-query?key=SECRET5".into();
+        let mut cf = backup("cloudflare", "closed", "default");
+        cf.endpoint = "https://v:SECRET6@one.example/dns-query?key=SECRET7".into();
+        let b = alone(vec![quad9, cf]);
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamGroupDown, 0),
+            rule(AlertWhen::UpstreamDown, 0),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(o[0].len(), 1, "{o:?}");
+        let text = format!("{:?}", o[0]);
+        for secret in ["SECRET", "dns.example", "one.example", "https://", "key="] {
+            assert!(!text.contains(secret), "`{secret}` in {text}");
+        }
+        // The same node, with the backup benched too.
+        let mut quad9 = member("quad9", "open", "default");
+        quad9.endpoint = "https://u:SECRET4@dns.example/dns-query?key=SECRET5".into();
+        let mut cf = backup("cloudflare", "open", "default");
+        cf.endpoint = "https://v:SECRET6@one.example/dns-query?key=SECRET7".into();
+        let down = alone(vec![quad9, cf]);
+        let o = round(&down, &rules, &Paused::default());
+        assert_eq!(o[1].len(), 1, "{o:?}");
+        let text = format!("{:?}", o[1]);
+        for secret in ["SECRET", "dns.example", "one.example", "https://", "key="] {
+            assert!(!text.contains(secret), "`{secret}` in {text}");
+        }
+        assert_eq!(o[2].len(), 2, "both open upstreams are named: {:?}", o[2]);
+        assert!(
+            o[2].iter()
+                .all(|(_, s)| s.contains("dns.example") || s.contains("one.example")),
+            "the upstream_down text still names the address, credentials hidden: {:?}",
+            o[2]
+        );
+    }
+
+    /// REQ: OBS-010 (ADR-278) — the text of both kinds reaches each kind of destination as it is
+    /// written, with a name that holds `&`, `<`, `>` and `|`: JSON where the destination is JSON,
+    /// a header or a body as plain text where it isn't, and Slack's escapes where Slack wants them.
+    #[test]
+    fn obs_010_group_alert_texts_render_as_written_for_every_destination() {
+        let group = "a&b<c>|d";
+        let cluster = cluster_saying(
+            vec![
+                reason_from(
+                    "group_on_backup",
+                    Some("pi"),
+                    &[("group", CodedParam::Text(group.into()))],
+                    "group a&b<c>|d is running on its backup x: every regular member is benched (y)",
+                ),
+                reason_from(
+                    "upstream_group_down",
+                    Some("pi"),
+                    &[("group", CodedParam::Text(group.into()))],
+                    "no upstream in group a&b<c>|d is answering (y, x): its devices' lookups fail",
+                ),
+            ],
+            Vec::new(),
+        );
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamGroupDown, 0),
+        ];
+        let seen_by_rule = round(&cluster, &rules, &Paused::default());
+        for seen in &seen_by_rule {
+            assert_eq!(seen.len(), 1, "{seen_by_rule:?}");
+            let (subject, summary) = seen[0].clone();
+            assert_eq!(subject, "pi|a&b<c>|d");
+            let notice = Notice {
+                rule: 0,
+                subject: subject.clone(),
+                summary: summary.clone(),
+                firing: true,
+            };
+            let title = "r: pi|a&b<c>|d";
+            let (body, _, _) = render(&dest_of(AlertKind::Webhook), None, "r", &notice, "pi");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["subject"].as_str(), Some(subject.as_str()));
+            assert_eq!(json["summary"].as_str(), Some(summary.as_str()));
+            let (body, _, headers) = render(&dest_of(AlertKind::Ntfy), None, "r", &notice, "pi");
+            assert_eq!(body, summary);
+            assert!(
+                headers.contains(&("Title".into(), title.into())),
+                "{headers:?}"
+            );
+            let (body, _, _) = render(&dest_of(AlertKind::Gotify), None, "r", &notice, "pi");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["title"].as_str(), Some(title));
+            assert_eq!(json["message"].as_str(), Some(summary.as_str()));
+            let (body, _, _) = render(&dest_of(AlertKind::Telegram), None, "r", &notice, "pi");
+            assert_eq!(body, format!("{title}\n{summary}"));
+            let (body, _, _) = render(&dest_of(AlertKind::Email), None, "r", &notice, "pi");
+            assert_eq!(body, summary);
+            let (body, _, _) = render(&dest_of(AlertKind::Slack), None, "r", &notice, "pi");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let slack = json["text"].as_str().unwrap();
+            assert!(slack.starts_with("*r: pi|a&amp;b&lt;c&gt;|d*\n"), "{slack}");
+            assert!(!slack[1..].contains('<'), "no markup from a name: {slack}");
+        }
+    }
+
+    /// REQ: OBS-010 (ADR-278) — `upstream_down` is as it was: it follows this node's own upstreams
+    /// whose breaker is open (not half-open, not the cluster's other nodes, and not what a group's
+    /// state makes of it), and doesn't read the cluster's health.
+    #[test]
+    fn obs_010_upstream_down_still_follows_this_nodes_open_breakers() {
+        let b = cluster_saying(
+            // What the cluster's health says is another node's: it must not reach this rule.
+            reasons_of(
+                &[
+                    member("elsewhere", "open", "lan"),
+                    backup("elsewhere-b", "closed", "lan"),
+                ],
+                Some("hall"),
+            ),
+            vec![
+                member("quad9", "open", "default"),
+                member("probing", "half_open", "default"),
+                member("fine", "closed", "other"),
+                backup("pub", "open", "default"),
+            ],
+        );
+        let o = round(&b, &[rule(AlertWhen::UpstreamDown, 0)], &Paused::default());
+        assert_eq!(names(&o[0]), ["quad9", "pub"]);
+        assert_eq!(
+            b.reads
+                .health_reads
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "not read for this kind"
+        );
+    }
+
+    /// Every alert kind, with the name its rule is written with: an exhaustive match, so a kind
+    /// added to `AlertWhen` doesn't compile until it is named here (REQ: OBS-010, ADR-278).
+    fn kind_code(w: AlertWhen) -> &'static str {
+        match w {
+            AlertWhen::UpstreamDown => "upstream_down",
+            AlertWhen::GroupOnBackup => "group_on_backup",
+            AlertWhen::UpstreamGroupDown => "upstream_group_down",
+            AlertWhen::NodeDown => "node_down",
+            AlertWhen::ListFailing => "list_failing",
+            AlertWhen::ListStale => "list_stale",
+            AlertWhen::Anomaly => "anomaly",
+            AlertWhen::ServfailRate => "servfail_rate",
+            AlertWhen::UpdateAvailable => "update_available",
+            AlertWhen::SyncLag => "sync_lag",
+            AlertWhen::NewDevice => "new_device",
+            AlertWhen::DiskFull => "disk_full",
+            AlertWhen::PlanPending => "plan_pending",
+            AlertWhen::SloBurn => "slo_burn",
+            AlertWhen::ProbeFailing => "probe_failing",
+            AlertWhen::CertExpiring => "cert_expiring",
+            AlertWhen::Maintenance => "maintenance",
+            AlertWhen::RolloutFailed => "rollout_failed",
+            AlertWhen::ClusterPinned => "cluster_pinned",
+            AlertWhen::ChattyLoop => "chatty_loop",
+            AlertWhen::DrillReport => "drill_report",
+        }
+    }
+
+    const ALL_KINDS: [AlertWhen; 21] = [
+        AlertWhen::UpstreamDown,
+        AlertWhen::GroupOnBackup,
+        AlertWhen::UpstreamGroupDown,
+        AlertWhen::NodeDown,
+        AlertWhen::ListFailing,
+        AlertWhen::ListStale,
+        AlertWhen::Anomaly,
+        AlertWhen::ServfailRate,
+        AlertWhen::UpdateAvailable,
+        AlertWhen::SyncLag,
+        AlertWhen::NewDevice,
+        AlertWhen::DiskFull,
+        AlertWhen::PlanPending,
+        AlertWhen::SloBurn,
+        AlertWhen::ProbeFailing,
+        AlertWhen::CertExpiring,
+        AlertWhen::Maintenance,
+        AlertWhen::RolloutFailed,
+        AlertWhen::ClusterPinned,
+        AlertWhen::ChattyLoop,
+        AlertWhen::DrillReport,
+    ];
+
+    /// REQ: OBS-010 (ADR-278) — the list the drift guards walk is every kind there is, named as
+    /// the rule writes it: the names in the configuration's schema are the same set.
+    #[test]
+    fn obs_010_the_drift_guards_know_every_alert_kind() {
+        let mut from_type: Vec<String> = ALL_KINDS
+            .iter()
+            .map(|w| {
+                let v = serde_json::to_value(w).unwrap();
+                assert_eq!(v.as_str(), Some(kind_code(*w)), "{w:?}");
+                kind_code(*w).to_owned()
+            })
+            .collect();
+        from_type.sort();
+        let schema = serde_json::to_value(telltale_config::json_schema()).unwrap();
+        let mut in_schema: Vec<String> = schema
+            .pointer("/$defs/AlertWhen/oneOf")
+            .and_then(|v| v.as_array())
+            .expect("the schema lists the alert kinds")
+            .iter()
+            .filter_map(|v| v.get("const").and_then(|c| c.as_str()).map(str::to_owned))
+            .collect();
+        in_schema.sort();
+        assert_eq!(from_type, in_schema, "ALL_KINDS is every `AlertWhen`");
+    }
+
+    /// REQ: OBS-010, OBS-015 (ADR-278) — which alert kind follows each Health reason, or why none
+    /// does. A reason the code raises that is in neither column fails the test below: someone
+    /// decides, the way the group reasons were decided.
+    const REASON_ALERTS: &[(&str, Option<AlertWhen>, &str)] = &[
+        ("servfail_rate", Some(AlertWhen::ServfailRate), ""),
+        (
+            "rate_limited",
+            None,
+            "a device's own limit being reached: the counter and the Health page show it",
+        ),
+        ("disk_full", Some(AlertWhen::DiskFull), ""),
+        (
+            "upstream_group_down",
+            Some(AlertWhen::UpstreamGroupDown),
+            "",
+        ),
+        ("group_on_backup", Some(AlertWhen::GroupOnBackup), ""),
+        (
+            "no_default_upstream",
+            None,
+            "wanted later: a rule of its own",
+        ),
+        (
+            "upstream_down",
+            Some(AlertWhen::UpstreamDown),
+            "covered, differs: the alert fires for every open breaker of this node's own upstreams, the reason leaves out an upstream a group reason covers, counts half-open and comes from every node",
+        ),
+        (
+            "not_serving",
+            None,
+            "seen through `probe_failing` and `node_down`",
+        ),
+        ("probe_failing", Some(AlertWhen::ProbeFailing), ""),
+        ("cert_expiring", Some(AlertWhen::CertExpiring), ""),
+        (
+            "cert_expired",
+            Some(AlertWhen::CertExpiring),
+            "the same kind: a negative number of days left",
+        ),
+        ("list_failing", Some(AlertWhen::ListFailing), ""),
+        ("list_stale", Some(AlertWhen::ListStale), ""),
+        (
+            "kubernetes_stale",
+            None,
+            "wanted later; a Prometheus rule in the chart covers it",
+        ),
+        (
+            "kubernetes_table_missing",
+            None,
+            "wanted later: a rule of its own",
+        ),
+        ("node_down", Some(AlertWhen::NodeDown), ""),
+        ("sync_lag", Some(AlertWhen::SyncLag), ""),
+        (
+            "rollout_stuck",
+            None,
+            "wanted later: `rollout_failed` is a different condition",
+        ),
+        ("cluster_pinned", Some(AlertWhen::ClusterPinned), ""),
+        ("slo_burn", Some(AlertWhen::SloBurn), ""),
+        (
+            "history_unavailable",
+            None,
+            "never severe; the history's own error counter shows it",
+        ),
+        ("site_differs", None, "wanted later: a rule of its own"),
+        ("site_empty", None, "wanted later: a rule of its own"),
+    ];
+
+    /// REQ: OBS-010, OBS-015 (ADR-278) — every Health reason has an alert kind or a reason why it
+    /// has none. The reasons are the rows of the table of codes in the running guide, which
+    /// `obs_040_the_reason_parameters_are_in_the_docs` holds to every code the build raises.
+    #[test]
+    fn obs_010_every_health_reason_has_an_alert_kind_or_a_reason_not_to() {
+        let docs = include_str!("../../../docs/running/web-ui-api-and-agents.md")
+            .split("**Reasons and their parameters.**")
+            .nth(1)
+            .expect("the running guide has the table of parameters");
+        let mut in_docs: Vec<&str> = docs
+            .lines()
+            .skip_while(|l| !l.starts_with("| Code |"))
+            .take_while(|l| l.starts_with('|'))
+            .skip(2)
+            .filter_map(|l| l.strip_prefix("| `")?.split_once("` |").map(|(c, _)| c))
+            .collect();
+        in_docs.sort_unstable();
+        let mut decided: Vec<&str> = REASON_ALERTS.iter().map(|(c, ..)| *c).collect();
+        decided.sort_unstable();
+        assert_eq!(
+            decided, in_docs,
+            "every reason code is in REASON_ALERTS (an alert kind, or the reason it has none)"
+        );
+        let covered = REASON_ALERTS.iter().filter(|(_, k, _)| k.is_some()).count();
+        assert_eq!((covered, REASON_ALERTS.len() - covered), (14, 9));
+        for (code, kind, why) in REASON_ALERTS {
+            match kind {
+                Some(k) if kind_code(*k) == *code => {}
+                Some(k) => assert!(
+                    !why.is_empty(),
+                    "`{code}` is covered by `{}`, which has another name: say how",
+                    kind_code(*k)
+                ),
+                None => assert!(!why.is_empty(), "`{code}` has no kind: say why"),
+            }
+        }
+        let differs = REASON_ALERTS
+            .iter()
+            .find(|(c, ..)| *c == "upstream_down")
+            .unwrap();
+        assert!(differs.2.starts_with("covered, differs"), "{differs:?}");
+    }
+
+    /// The kinds the form on the Alerts page doesn't offer yet, and why: a follow-up offers them
+    /// (ADR-278, "Not done").
+    const NOT_IN_PICKER: [(AlertWhen, &str); 7] = [
+        (
+            AlertWhen::SloBurn,
+            "offered by a later change that adds the other kinds",
+        ),
+        (
+            AlertWhen::ProbeFailing,
+            "offered by a later change that adds the other kinds",
+        ),
+        (
+            AlertWhen::CertExpiring,
+            "its threshold is days, and the form's field says percent: it needs its own label first",
+        ),
+        (
+            AlertWhen::RolloutFailed,
+            "offered by a later change that adds the other kinds",
+        ),
+        (
+            AlertWhen::ClusterPinned,
+            "offered by a later change that adds the other kinds",
+        ),
+        (
+            AlertWhen::ChattyLoop,
+            "offered by a later change that adds the other kinds",
+        ),
+        (
+            AlertWhen::DrillReport,
+            "offered by a later change that adds the other kinds",
+        ),
+    ];
+
+    /// REQ: OBS-010, API-004 (ADR-278) — every alert kind is an option of the rule form on the
+    /// Alerts page, or is listed with the reason it isn't (yet).
+    #[test]
+    fn obs_010_every_alert_kind_is_a_picker_option_or_listed_why_not() {
+        let page = include_str!("../../../ui/src/pages/Alerts.svelte");
+        let picker = page
+            .split("const conditions = [")
+            .nth(1)
+            .and_then(|s| s.split("];").next())
+            .expect("the page lists the kinds its form offers");
+        for w in ALL_KINDS {
+            let code = kind_code(w);
+            let offered = picker.contains(&format!("'{code}'"));
+            let listed = NOT_IN_PICKER.iter().any(|(k, _)| *k == w);
+            assert!(
+                offered != listed,
+                "`{code}`: {}",
+                if offered {
+                    "it is offered, so it isn't one of NOT_IN_PICKER"
+                } else {
+                    "the form doesn't offer it and NOT_IN_PICKER doesn't say why"
+                }
+            );
+        }
+    }
+
+    /// REQ: OBS-010, DOC-006 (ADR-278) — every alert kind has a row in the table of the Alerts
+    /// section of the monitoring guide.
+    #[test]
+    fn obs_010_every_alert_kind_has_a_docs_row() {
+        let section = include_str!("../../../docs/running/monitoring.md")
+            .split("\n## Alerts\n")
+            .nth(1)
+            .and_then(|s| s.split("\n### ").next())
+            .expect("the monitoring guide has an Alerts section");
+        for w in ALL_KINDS {
+            let row = format!("| `{}` |", kind_code(w));
+            assert!(
+                section.lines().any(|l| l.starts_with(&row)),
+                "no row for `{}` in the Alerts table",
+                kind_code(w)
+            );
+        }
     }
 }

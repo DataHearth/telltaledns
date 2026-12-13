@@ -296,7 +296,7 @@
       "summary": "The public DNS servers TelltaleDNS asks for names it doesn't know yet, ideally encrypted so your ISP can't read them.",
       "when": "Choosing privacy (Quad9, Cloudflare) or filtering (family resolvers) at the source.",
       "example": "DNS over TLS to Cloudflare and Quad9, using whichever answers faster.",
-      "caution": "Every upstream you add sees the names you look up. A failing server is benched automatically. A failover test (`telltale ctl failover-test`) shows that a group's backups answer while the group asks them first; it does not show how quickly the group notices a real failure, or how soon it goes back after the regular upstream returns. Names already in this node's cache never reach the backups, and a regular upstream still answers when a backup is slow or fails; the result counts both.",
+      "caution": "Every upstream you add sees the names you look up. A failing server is benched automatically. A failover test (the Test failover button on this page in Advanced view, for admins, or `telltale ctl failover-test`) shows that a group's backups answer while the group asks them first; it does not show how quickly the group notices a real failure, or how soon it goes back after the regular upstream returns. The panel lists the checks before you start, and a bar at the top of the page shows the running test and ends it. Names already in this node's cache never reach the backups, and a regular upstream still answers when a backup is slow or fails; the result counts both.",
       "diagram": "upstream",
       "docs": "upstream-presets"
     },

@@ -5843,6 +5843,210 @@
         }
       }
     },
+    "/api/v1/nodes/{id}/failover-test": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "The failover test running on a node, and the last results.",
+        "description": "The running test (its group, the backups and regular upstreams, the seconds left, who started\nit, how many names the backups have answered so far, and the probes that have come back with\nwhat they come to), and the last five results the node kept in memory, newest first (a restart\nclears them). Any signed-in user can read it (agent tools: `analytics:read`).",
+        "operationId": "failover_test_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "`local`, or a node's ID, site, or pod name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The running test (if any) and the last results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailoverTestState"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The node isn't reachable over the cluster channel (`node_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Start a failover test of an upstream group on a node.",
+        "description": "For `forSecs` (15 to 300, default 60) the `group` asks its backup upstreams first, in the\norder they are listed, and its regular upstreams only when a backup is slow or fails. The\nnames this node looks up through that group go to its backups meanwhile, and the answers it\ngives are cached as usual. Nothing is saved to the configuration; the test ends by itself,\nwhen it is ended, when the node enters maintenance, or when the upstream, group, route, or\nlistener settings change, and a restart ends it. Refused (409 `failover_test_refused`, the\nfailing checks in the detail) while the node is in maintenance, a regular upstream of the group\nhas an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while\none runs on the node; 422 `failover_test_request` for an unknown group, a group without\nbackup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the\npreview without starting anything or asking anyone. Unless `probes` is false, the node also\nasks each backup directly for lookups of made-up names under `example.com` (at most 3 per\nbackup and 6 in all, the first at the start and the rest spread over the time) and judges the\nanswers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.\n`probesOnly` runs only those lookups: no group changes its order and no household name\nmoves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a\nconfiguration change. Needs the admin role (agent tools: the permission `ops:failover_test`,\nwhich no API token has by default); audit-logged as `failover_test.start`.",
+        "operationId": "failover_test_start",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "`local`, or a node's ID, site, or pod name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Only check the preconditions; nothing is started and nothing is asked.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FailoverTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A dry run: every check and the preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailoverTestStart"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The test started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailoverTestStart"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such node (`node_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A precondition refuses it (`failover_test_refused`), or one is running (`failover_test_active`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "An unknown group, a group without backups, or a bad length or reason (`failover_test_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The node isn't reachable over the cluster channel (`node_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "system"
+        ],
+        "summary": "End a node's failover test early.",
+        "description": "The group asks its upstreams in the usual order again at once, and the result is returned (and\nkept with the last five on the node). 404 when no test runs there. Needs the admin role (agent\ntools: the permission `ops:failover_test`); audit-logged as `failover_test.end`.",
+        "operationId": "failover_test_end",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "`local`, or a node's ID, site, or pod name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The result of the test that ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailoverTestResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such node, or no test running there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The node isn't reachable over the cluster channel (`node_unreachable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/nodes/{id}/maintenance": {
       "post": {
         "tags": [
@@ -9713,7 +9917,7 @@
           "config"
         ],
         "summary": "Add or change an upstream group (ADR-069).",
-        "description": "The body has the same fields as `[[upstream_group]]` in `telltale.toml` (the name comes from the path),\ne.g. `{\"members\": [\"quad9\", \"cloudflare\"], \"strategy\": \"fastest\"}`. `backup` lists upstreams\nasked, in that order, only while no member has a closed circuit breaker: no backup gets a name\nwhile a regular member's breaker is closed. A write that sets it warns about the nodes that run\nan earlier version, which refuse it. A name the config files use is overridden: this definition replaces theirs\nuntil it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole\nconfiguration is checked before anything is stored. On a node whose configuration comes from\nGit, the response's `toml` says what to add to the repository to keep the change.",
+        "description": "The body has the same fields as `[[upstream_group]]` in `telltale.toml` (the name comes from the path),\ne.g. `{\"members\": [\"quad9\", \"cloudflare\"], \"strategy\": \"fastest\"}`. `backup` lists upstreams\nasked, in that order, only while no member has a closed circuit breaker: no backup gets a name\nwhile a regular member's breaker is closed, except while an admin has this group ask its\nbackups first for a failover test (ADR-277). A write that sets it warns about the nodes that run\nan earlier version, which refuse it. A name the config files use is overridden: this definition replaces theirs\nuntil it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole\nconfiguration is checked before anything is stored. On a node whose configuration comes from\nGit, the response's `toml` says what to add to the repository to keep the change.",
         "operationId": "put_upstream_group",
         "parameters": [
           {
@@ -10566,6 +10770,98 @@
           }
         }
       },
+      "ActiveFailoverTest": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — the failover test running on a node.",
+        "required": [
+          "id",
+          "node",
+          "group",
+          "since",
+          "until",
+          "forSecs",
+          "secondsLeft",
+          "backups",
+          "members",
+          "by",
+          "backupAnswers",
+          "statusLine"
+        ],
+        "properties": {
+          "backupAnswers": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Names the backups have answered so far.",
+            "minimum": 0
+          },
+          "backups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "by": {
+            "type": "string",
+            "description": "Who started it: the actor's name."
+          },
+          "forSecs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "group": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "node": {
+            "type": "string"
+          },
+          "probeResults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailoverTestProbe"
+            },
+            "description": "The probes made so far, in the order they were made."
+          },
+          "probesOnly": {
+            "type": "boolean",
+            "description": "Whether only the probes run (no group changes its order)."
+          },
+          "probesPlanned": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many probe lookups it will make (0: none).",
+            "minimum": 0
+          },
+          "secondsLeft": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string"
+          },
+          "statusLine": {
+            "type": "string",
+            "description": "In one line, for a banner."
+          },
+          "until": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "description": "What the probes made so far come to: `passed`, `partly`, `failed`, or `no_probes`."
+          }
+        }
+      },
       "AffinityNode": {
         "type": "object",
         "description": "REQ: CLU-014 — one node's share of a device's queries.",
@@ -10788,7 +11084,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,\n`maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,\n`cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or\n`note`.",
+            "description": "`config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,\n`maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,\n`cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),\n`failover_test.started`, `failover_test.ended` (UPS-014), or `note`.",
             "example": "config.applied"
           },
           "lists": {
@@ -13683,6 +13979,9 @@
           "drill_refused",
           "drill_active",
           "drill_targets",
+          "failover_test_active",
+          "failover_test_refused",
+          "failover_test_request",
           "node_is_primary",
           "node_is_up",
           "change_in_progress",
@@ -14770,6 +15069,12 @@
             },
             "description": "Every precondition (on a start, all hold)."
           },
+          "configVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The configuration version this was checked against (a plan sends it back in `If-Match`).",
+            "minimum": 0
+          },
           "devices": {
             "type": "array",
             "items": {
@@ -15351,6 +15656,403 @@
           "summary": {
             "type": "string",
             "description": "One sentence for people."
+          }
+        }
+      },
+      "FailoverTestCheck": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — one precondition of a failover test and whether it holds.",
+        "required": [
+          "code",
+          "ok",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`maintenance` (the node is not in maintenance), `no_test` (no test runs on the node),\n`members_closed` (every regular upstream of the group has a closed breaker), or\n`backup_closed` (at least one backup has a closed breaker).",
+            "example": "members_closed"
+          },
+          "detail": {
+            "type": "string",
+            "description": "In one sentence."
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "FailoverTestProbe": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — one direct lookup of a made-up name that the node asked a backup:\nthe backup, how it came out, and how long the node waited.",
+        "required": [
+          "backup",
+          "result",
+          "ms"
+        ],
+        "properties": {
+          "backup": {
+            "type": "string",
+            "description": "The backup's name."
+          },
+          "ms": {
+            "type": "number",
+            "format": "double",
+            "description": "Milliseconds from asking to the answer or the failure, measured by the node."
+          },
+          "result": {
+            "type": "string",
+            "description": "`ok` (NOERROR or NXDOMAIN came back), or why not: `timeout`, `network`, `refused`,\n`servfail`, `bad_answer`, `other`. Never the text of an error: it can carry an address.",
+            "example": "ok"
+          }
+        }
+      },
+      "FailoverTestRequest": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — `POST /api/v1/nodes/{id}/failover-test`.",
+        "required": [
+          "group"
+        ],
+        "properties": {
+          "forSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How long, in seconds: 15 to 300 (default 60).",
+            "example": 60,
+            "minimum": 0
+          },
+          "group": {
+            "type": "string",
+            "description": "The upstream group to test: one with backup upstreams.",
+            "example": "default"
+          },
+          "probes": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the node also asks each backup directly for a few lookups of made-up names under\n`example.com` and judges the answers (default true): at most 3 per backup and 6 in all,\nthe first at the start and the rest spread over the time. The verdict comes from them.",
+            "example": true
+          },
+          "probesOnly": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Run only those lookups (default false): no household name moves and no group changes its\norder, so it is allowed in maintenance. Needs `probes` not to be false.",
+            "example": false
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, in a few words (1 to 200 characters, one line); it shows in the audit log.",
+            "example": "do the backups answer?"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FailoverTestResult": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — the result of a failover test: exact figures only (counters read at\nthe start and the end), and sentences that say them.",
+        "required": [
+          "id",
+          "node",
+          "group",
+          "since",
+          "ended",
+          "forSecs",
+          "ranSecs",
+          "endedBy",
+          "by",
+          "backupAnswers",
+          "upstreams",
+          "backupBreakerOpened",
+          "household",
+          "summary"
+        ],
+        "properties": {
+          "backupAnswers": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Names the group's backups answered during the test.",
+            "minimum": 0
+          },
+          "backupBreakerOpened": {
+            "type": "boolean",
+            "description": "Whether a backup's circuit breaker opened during the test."
+          },
+          "by": {
+            "type": "string",
+            "description": "Who started it."
+          },
+          "ended": {
+            "type": "string"
+          },
+          "endedBy": {
+            "type": "string",
+            "description": "`expired` (its time ran out), `ended_early`, `config_changed` (the upstream, group, route\nor listener settings changed), `maintenance` (the node entered maintenance), or `done`\n(the last probe of a run of probes only came back)."
+          },
+          "forSecs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "group": {
+            "type": "string"
+          },
+          "household": {
+            "type": "string",
+            "description": "\"A regular upstream answered N of M names while the backup was asked first.\""
+          },
+          "id": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "probeResults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailoverTestProbe"
+            },
+            "description": "Every probe that ran, in the order they ran."
+          },
+          "probesOnly": {
+            "type": "boolean",
+            "description": "Whether only the probes ran: no group changed its order and no household name moved."
+          },
+          "probesPlanned": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many probe lookups were planned (0: none).",
+            "minimum": 0
+          },
+          "ranSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long it ran, in seconds.",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string",
+            "description": "The result in a few sentences."
+          },
+          "upstreams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailoverTestUpstream"
+            },
+            "description": "Every regular upstream and backup of the group, in the order they are asked."
+          },
+          "verdict": {
+            "type": "string",
+            "description": "What the probes came to: `passed` (every one answered NOERROR or NXDOMAIN), `partly`,\n`failed` (none did), or `no_probes` (they were off, or none ran). From the probes only:\nthe household's counts never change it."
+          }
+        }
+      },
+      "FailoverTestStart": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — a failover test started (or, with `dryRun`, what would happen).",
+        "required": [
+          "id",
+          "node",
+          "group",
+          "dryRun",
+          "since",
+          "until",
+          "forSecs",
+          "backups",
+          "members",
+          "checks",
+          "preview"
+        ],
+        "properties": {
+          "backups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The group's backup upstreams, in the order they are asked."
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailoverTestCheck"
+            },
+            "description": "Every precondition (on a start, all hold)."
+          },
+          "configVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The configuration version this was checked against (a plan sends it back in `If-Match`).",
+            "minimum": 0
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "forSecs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "group": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "The test's ID (empty on a dry run)."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The group's regular upstreams."
+          },
+          "node": {
+            "type": "string",
+            "description": "The node (its pod, site, or ID)."
+          },
+          "preview": {
+            "type": "string",
+            "description": "In plain words, what it will do."
+          },
+          "probes": {
+            "type": "boolean",
+            "description": "Whether the node asks the backups directly for lookups of made-up names."
+          },
+          "probesOnly": {
+            "type": "boolean",
+            "description": "Whether only those lookups run: no group changes its order and no household name moves."
+          },
+          "probesPlanned": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many lookups it will make (0 when there are none); at most 6.",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string",
+            "description": "When it started and ends (RFC 3339; on a dry run, as if now)."
+          },
+          "until": {
+            "type": "string"
+          }
+        }
+      },
+      "FailoverTestState": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — `GET /api/v1/nodes/{id}/failover-test`.",
+        "required": [
+          "node",
+          "recent"
+        ],
+        "properties": {
+          "active": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActiveFailoverTest",
+                "description": "The test running now."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "node": {
+            "type": "string"
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailoverTestResult"
+            },
+            "description": "The last five results the node kept in memory (a restart clears them), newest first."
+          }
+        }
+      },
+      "FailoverTestUpstream": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — what one upstream of the group did during a failover test: the\nchange of its own counters between the start and the end.",
+        "required": [
+          "name",
+          "role",
+          "won",
+          "failures",
+          "failuresByKind",
+          "opens",
+          "breakerOpened"
+        ],
+        "properties": {
+          "breakerOpened": {
+            "type": "boolean",
+            "description": "Whether its breaker opened during the test."
+          },
+          "ewmaMs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Its smoothed latency at the end, in milliseconds (absent before any answer)."
+          },
+          "failures": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Failed attempts, and the same by kind (`timeout`, `network`, `bad_response`,\n`unresolved`, `servfail`, `refused`, `other_rcode`; only the kinds that occurred).",
+            "minimum": 0
+          },
+          "failuresByKind": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "opens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often its circuit breaker opened.",
+            "minimum": 0
+          },
+          "role": {
+            "type": "string",
+            "description": "`backup` or `member`."
+          },
+          "sharedWith": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other groups it is a member or backup of: its counters count their queries too."
+          },
+          "verdict": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A backup's own probes: `passed` (every one answered), `partly`, `failed` (none did), or\n`no_probes`. Absent for a regular upstream."
+          },
+          "won": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries whose winning answer came from it (all groups it is in).",
+            "minimum": 0
           }
         }
       },
@@ -18837,7 +19539,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker. Never the same group as in `groups`."
+                  "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker (except during a failover test, ADR-277). Never the same\ngroup as in `groups`."
                 },
                 "breaker": {
                   "type": "string",
@@ -24575,7 +25277,7 @@
             "items": {
               "type": "string"
             },
-            "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker. Never the same group as in `groups`."
+            "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker (except during a failover test, ADR-277). Never the same\ngroup as in `groups`."
           },
           "breaker": {
             "type": "string",

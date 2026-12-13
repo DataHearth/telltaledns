@@ -2115,6 +2115,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/nodes/{id}/failover-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The failover test running on a node, and the last results.
+         * @description The running test (its group, the backups and regular upstreams, the seconds left, who started
+         *     it, how many names the backups have answered so far, and the probes that have come back with
+         *     what they come to), and the last five results the node kept in memory, newest first (a restart
+         *     clears them). Any signed-in user can read it (agent tools: `analytics:read`).
+         */
+        get: operations["failover_test_status"];
+        put?: never;
+        /**
+         * Start a failover test of an upstream group on a node.
+         * @description For `forSecs` (15 to 300, default 60) the `group` asks its backup upstreams first, in the
+         *     order they are listed, and its regular upstreams only when a backup is slow or fails. The
+         *     names this node looks up through that group go to its backups meanwhile, and the answers it
+         *     gives are cached as usual. Nothing is saved to the configuration; the test ends by itself,
+         *     when it is ended, when the node enters maintenance, or when the upstream, group, route, or
+         *     listener settings change, and a restart ends it. Refused (409 `failover_test_refused`, the
+         *     failing checks in the detail) while the node is in maintenance, a regular upstream of the group
+         *     has an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while
+         *     one runs on the node; 422 `failover_test_request` for an unknown group, a group without
+         *     backup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the
+         *     preview without starting anything or asking anyone. Unless `probes` is false, the node also
+         *     asks each backup directly for lookups of made-up names under `example.com` (at most 3 per
+         *     backup and 6 in all, the first at the start and the rest spread over the time) and judges the
+         *     answers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.
+         *     `probesOnly` runs only those lookups: no group changes its order and no household name
+         *     moves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a
+         *     configuration change. Needs the admin role (agent tools: the permission `ops:failover_test`,
+         *     which no API token has by default); audit-logged as `failover_test.start`.
+         */
+        post: operations["failover_test_start"];
+        /**
+         * End a node's failover test early.
+         * @description The group asks its upstreams in the usual order again at once, and the result is returned (and
+         *     kept with the last five on the node). 404 when no test runs there. Needs the admin role (agent
+         *     tools: the permission `ops:failover_test`); audit-logged as `failover_test.end`.
+         */
+        delete: operations["failover_test_end"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/nodes/{id}/maintenance": {
         parameters: {
             query?: never;
@@ -3294,7 +3344,8 @@ export interface paths {
          * @description The body has the same fields as `[[upstream_group]]` in `telltale.toml` (the name comes from the path),
          *     e.g. `{"members": ["quad9", "cloudflare"], "strategy": "fastest"}`. `backup` lists upstreams
          *     asked, in that order, only while no member has a closed circuit breaker: no backup gets a name
-         *     while a regular member's breaker is closed. A write that sets it warns about the nodes that run
+         *     while a regular member's breaker is closed, except while an admin has this group ask its
+         *     backups first for a failover test (ADR-277). A write that sets it warns about the nodes that run
          *     an earlier version, which refuse it. A name the config files use is overridden: this definition replaces theirs
          *     until it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole
          *     configuration is checked before anything is stored. On a node whose configuration comes from
@@ -3514,6 +3565,40 @@ export interface components {
             targets: string;
             until: string;
         };
+        /** @description REQ: UPS-014 (ADR-277) — the failover test running on a node. */
+        ActiveFailoverTest: {
+            /**
+             * Format: int64
+             * @description Names the backups have answered so far.
+             */
+            backupAnswers: number;
+            backups: string[];
+            /** @description Who started it: the actor's name. */
+            by: string;
+            /** Format: int32 */
+            forSecs: number;
+            group: string;
+            id: string;
+            members: string[];
+            node: string;
+            /** @description The probes made so far, in the order they were made. */
+            probeResults?: components["schemas"]["FailoverTestProbe"][];
+            /** @description Whether only the probes run (no group changes its order). */
+            probesOnly?: boolean;
+            /**
+             * Format: int32
+             * @description How many probe lookups it will make (0: none).
+             */
+            probesPlanned?: number;
+            /** Format: int64 */
+            secondsLeft: number;
+            since: string;
+            /** @description In one line, for a banner. */
+            statusLine: string;
+            until: string;
+            /** @description What the probes made so far come to: `passed`, `partly`, `failed`, or `no_probes`. */
+            verdict?: string;
+        };
         /** @description REQ: CLU-014 — one node's share of a device's queries. */
         AffinityNode: {
             node: string;
@@ -3599,8 +3684,8 @@ export interface components {
             /**
              * @description `config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,
              *     `maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,
-             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or
-             *     `note`.
+             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),
+             *     `failover_test.started`, `failover_test.ended` (UPS-014), or `note`.
              * @example config.applied
              */
             kind: string;
@@ -4872,7 +4957,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "change_in_progress" | "update_unsupported" | "update_not_enabled" | "update_downgrade" | "update_invalid" | "update_channel" | "update_in_progress" | "update_failed_recently" | "client_id_given" | "client_id_device_unsupported";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "failover_test_active" | "failover_test_refused" | "failover_test_request" | "node_is_primary" | "node_is_up" | "change_in_progress" | "update_unsupported" | "update_not_enabled" | "update_downgrade" | "update_invalid" | "update_channel" | "update_in_progress" | "update_failed_recently" | "client_id_given" | "client_id_device_unsupported";
         /**
          * @description A sentence as a stable code with its parameters, for the web UI to put in the reader's
          *     language, and the same sentence in English (`text`) for agents and logs.
@@ -5361,6 +5446,11 @@ export interface components {
             baseline: number;
             /** @description Every precondition (on a start, all hold). */
             checks: components["schemas"]["DrillCheck"][];
+            /**
+             * Format: int64
+             * @description The configuration version this was checked against (a plan sends it back in `If-Match`).
+             */
+            configVersion?: number;
             /** @description On a dry run: the devices it would stop answering (at most 200). */
             devices?: components["schemas"]["DrillTargetDevice"][];
             dryRun: boolean;
@@ -5598,6 +5688,209 @@ export interface components {
             route?: components["schemas"]["ExplainRoute"] | null;
             /** @description One sentence for people. */
             summary: string;
+        };
+        /** @description REQ: UPS-014 (ADR-277) — one precondition of a failover test and whether it holds. */
+        FailoverTestCheck: {
+            /**
+             * @description `maintenance` (the node is not in maintenance), `no_test` (no test runs on the node),
+             *     `members_closed` (every regular upstream of the group has a closed breaker), or
+             *     `backup_closed` (at least one backup has a closed breaker).
+             * @example members_closed
+             */
+            code: string;
+            /** @description In one sentence. */
+            detail: string;
+            ok: boolean;
+        };
+        /**
+         * @description REQ: UPS-014 (ADR-277) — one direct lookup of a made-up name that the node asked a backup:
+         *     the backup, how it came out, and how long the node waited.
+         */
+        FailoverTestProbe: {
+            /** @description The backup's name. */
+            backup: string;
+            /**
+             * Format: double
+             * @description Milliseconds from asking to the answer or the failure, measured by the node.
+             */
+            ms: number;
+            /**
+             * @description `ok` (NOERROR or NXDOMAIN came back), or why not: `timeout`, `network`, `refused`,
+             *     `servfail`, `bad_answer`, `other`. Never the text of an error: it can carry an address.
+             * @example ok
+             */
+            result: string;
+        };
+        /** @description REQ: UPS-014 (ADR-277) — `POST /api/v1/nodes/{id}/failover-test`. */
+        FailoverTestRequest: {
+            /**
+             * Format: int32
+             * @description How long, in seconds: 15 to 300 (default 60).
+             * @example 60
+             */
+            forSecs?: number | null;
+            /**
+             * @description The upstream group to test: one with backup upstreams.
+             * @example default
+             */
+            group: string;
+            /**
+             * @description Whether the node also asks each backup directly for a few lookups of made-up names under
+             *     `example.com` and judges the answers (default true): at most 3 per backup and 6 in all,
+             *     the first at the start and the rest spread over the time. The verdict comes from them.
+             * @example true
+             */
+            probes?: boolean | null;
+            /**
+             * @description Run only those lookups (default false): no household name moves and no group changes its
+             *     order, so it is allowed in maintenance. Needs `probes` not to be false.
+             * @example false
+             */
+            probesOnly?: boolean | null;
+            /**
+             * @description Why, in a few words (1 to 200 characters, one line); it shows in the audit log.
+             * @example do the backups answer?
+             */
+            reason?: string | null;
+        };
+        /**
+         * @description REQ: UPS-014 (ADR-277) — the result of a failover test: exact figures only (counters read at
+         *     the start and the end), and sentences that say them.
+         */
+        FailoverTestResult: {
+            /**
+             * Format: int64
+             * @description Names the group's backups answered during the test.
+             */
+            backupAnswers: number;
+            /** @description Whether a backup's circuit breaker opened during the test. */
+            backupBreakerOpened: boolean;
+            /** @description Who started it. */
+            by: string;
+            ended: string;
+            /**
+             * @description `expired` (its time ran out), `ended_early`, `config_changed` (the upstream, group, route
+             *     or listener settings changed), `maintenance` (the node entered maintenance), or `done`
+             *     (the last probe of a run of probes only came back).
+             */
+            endedBy: string;
+            /** Format: int32 */
+            forSecs: number;
+            group: string;
+            /** @description "A regular upstream answered N of M names while the backup was asked first." */
+            household: string;
+            id: string;
+            node: string;
+            /** @description Every probe that ran, in the order they ran. */
+            probeResults?: components["schemas"]["FailoverTestProbe"][];
+            /** @description Whether only the probes ran: no group changed its order and no household name moved. */
+            probesOnly?: boolean;
+            /**
+             * Format: int32
+             * @description How many probe lookups were planned (0: none).
+             */
+            probesPlanned?: number;
+            /**
+             * Format: int64
+             * @description How long it ran, in seconds.
+             */
+            ranSecs: number;
+            since: string;
+            /** @description The result in a few sentences. */
+            summary: string;
+            /** @description Every regular upstream and backup of the group, in the order they are asked. */
+            upstreams: components["schemas"]["FailoverTestUpstream"][];
+            /**
+             * @description What the probes came to: `passed` (every one answered NOERROR or NXDOMAIN), `partly`,
+             *     `failed` (none did), or `no_probes` (they were off, or none ran). From the probes only:
+             *     the household's counts never change it.
+             */
+            verdict?: string;
+        };
+        /** @description REQ: UPS-014 (ADR-277) — a failover test started (or, with `dryRun`, what would happen). */
+        FailoverTestStart: {
+            /** @description The group's backup upstreams, in the order they are asked. */
+            backups: string[];
+            /** @description Every precondition (on a start, all hold). */
+            checks: components["schemas"]["FailoverTestCheck"][];
+            /**
+             * Format: int64
+             * @description The configuration version this was checked against (a plan sends it back in `If-Match`).
+             */
+            configVersion?: number;
+            dryRun: boolean;
+            /** Format: int32 */
+            forSecs: number;
+            group: string;
+            /** @description The test's ID (empty on a dry run). */
+            id: string;
+            /** @description The group's regular upstreams. */
+            members: string[];
+            /** @description The node (its pod, site, or ID). */
+            node: string;
+            /** @description In plain words, what it will do. */
+            preview: string;
+            /** @description Whether the node asks the backups directly for lookups of made-up names. */
+            probes?: boolean;
+            /** @description Whether only those lookups run: no group changes its order and no household name moves. */
+            probesOnly?: boolean;
+            /**
+             * Format: int32
+             * @description How many lookups it will make (0 when there are none); at most 6.
+             */
+            probesPlanned?: number;
+            /** @description When it started and ends (RFC 3339; on a dry run, as if now). */
+            since: string;
+            until: string;
+        };
+        /** @description REQ: UPS-014 (ADR-277) — `GET /api/v1/nodes/{id}/failover-test`. */
+        FailoverTestState: {
+            active?: components["schemas"]["ActiveFailoverTest"] | null;
+            node: string;
+            /** @description The last five results the node kept in memory (a restart clears them), newest first. */
+            recent: components["schemas"]["FailoverTestResult"][];
+        };
+        /**
+         * @description REQ: UPS-014 (ADR-277) — what one upstream of the group did during a failover test: the
+         *     change of its own counters between the start and the end.
+         */
+        FailoverTestUpstream: {
+            /** @description Whether its breaker opened during the test. */
+            breakerOpened: boolean;
+            /**
+             * Format: double
+             * @description Its smoothed latency at the end, in milliseconds (absent before any answer).
+             */
+            ewmaMs?: number | null;
+            /**
+             * Format: int64
+             * @description Failed attempts, and the same by kind (`timeout`, `network`, `bad_response`,
+             *     `unresolved`, `servfail`, `refused`, `other_rcode`; only the kinds that occurred).
+             */
+            failures: number;
+            failuresByKind: {
+                [key: string]: number;
+            };
+            name: string;
+            /**
+             * Format: int64
+             * @description How often its circuit breaker opened.
+             */
+            opens: number;
+            /** @description `backup` or `member`. */
+            role: string;
+            /** @description Other groups it is a member or backup of: its counters count their queries too. */
+            sharedWith?: string[];
+            /**
+             * @description A backup's own probes: `passed` (every one answered), `partly`, `failed` (none did), or
+             *     `no_probes`. Absent for a regular upstream.
+             */
+            verdict?: string | null;
+            /**
+             * Format: int64
+             * @description Queries whose winning answer came from it (all groups it is in).
+             */
+            won: number;
         };
         /** @description Failed attempts by kind (their sum is `failures`). */
         FailureKinds: {
@@ -7035,7 +7328,8 @@ export interface components {
             items: {
                 /**
                  * @description REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the
-                 *     group has a closed circuit breaker. Never the same group as in `groups`.
+                 *     group has a closed circuit breaker (except during a failover test, ADR-277). Never the same
+                 *     group as in `groups`.
                  */
                 backupGroups: string[];
                 /** @description Circuit breaker: `closed` (healthy), `open` (benched), or `half_open` (probing). */
@@ -9698,7 +9992,8 @@ export interface components {
         UpstreamInfo: {
             /**
              * @description REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the
-             *     group has a closed circuit breaker. Never the same group as in `groups`.
+             *     group has a closed circuit breaker (except during a failover test, ADR-277). Never the same
+             *     group as in `groups`.
              */
             backupGroups: string[];
             /** @description Circuit breaker: `closed` (healthy), `open` (benched), or `half_open` (probing). */
@@ -14421,6 +14716,163 @@ export interface operations {
                 };
             };
             /** @description No such node, or no drill running there. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node isn't reachable over the cluster channel (`node_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    failover_test_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `local`, or a node's ID, site, or pod name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The running test (if any) and the last results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailoverTestState"];
+                };
+            };
+            /** @description No such node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node isn't reachable over the cluster channel (`node_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    failover_test_start: {
+        parameters: {
+            query?: {
+                /** @description Only check the preconditions; nothing is started and nothing is asked. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description `local`, or a node's ID, site, or pod name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FailoverTestRequest"];
+            };
+        };
+        responses: {
+            /** @description A dry run: every check and the preview. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailoverTestStart"];
+                };
+            };
+            /** @description The test started. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailoverTestStart"];
+                };
+            };
+            /** @description No such node (`node_unknown`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A precondition refuses it (`failover_test_refused`), or one is running (`failover_test_active`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An unknown group, a group without backups, or a bad length or reason (`failover_test_request`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node isn't reachable over the cluster channel (`node_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    failover_test_end: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `local`, or a node's ID, site, or pod name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result of the test that ended. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailoverTestResult"];
+                };
+            };
+            /** @description No such node, or no test running there. */
             404: {
                 headers: {
                     [name: string]: unknown;

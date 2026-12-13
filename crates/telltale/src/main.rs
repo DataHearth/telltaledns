@@ -23,6 +23,7 @@ mod devices;
 mod dnstap;
 mod drill;
 mod explain;
+mod failover_test;
 mod federated;
 mod forward;
 mod gitsource;

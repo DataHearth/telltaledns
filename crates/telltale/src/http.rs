@@ -45,6 +45,8 @@ pub(crate) struct Sources {
     pub(crate) maintenance: Arc<crate::maintenance::Maintenance>,
     /// REQ: CLU-014 — this node's failover drills.
     pub(crate) drills: Arc<crate::drill::Drills>,
+    /// REQ: UPS-014 (ADR-277) — this node's failover test of an upstream group.
+    pub(crate) failover_tests: Arc<crate::failover_test::FailoverTests>,
     /// REQ: OBS-025 — what kind of device each address is.
     pub(crate) identify: Arc<crate::identify::Identifier>,
     /// REQ: CLU-013 — the operator's rollout and pin commands for the publish loop, and what
@@ -841,6 +843,8 @@ pub(crate) fn render(src: &Sources) -> String {
     src.pipeline.kube.render(&mut w, crate::kubernetes::now_s());
     // REQ: CLU-014 — drills: running, dropped, and the last report's numbers.
     crate::drill::render(src, &mut w);
+    // REQ: UPS-014 (ADR-277) — failover tests of an upstream group, by result.
+    crate::failover_test::render(src, &mut w);
     // REQ: OBS-005 (ADR-267) — the lease files of `[[dnsmasq_leases]]`: up, leases held, age.
     src.pipeline.lease_files.render(&mut w, Instant::now());
     render_slo(&mut w, &src.config.load().slo);
@@ -1909,6 +1913,24 @@ fn render_backup_groups(w: &mut PromWriter, router: &Router) {
             "telltale_upstream_group_backup_answers_total",
             &[("group", g.name.as_str())],
             g.backup_answers(),
+        );
+    }
+    // REQ: UPS-014 (ADR-277) — seconds left of a failover test, 0 while none runs: read from the
+    // group's own deadline at the scrape, so it is right whichever way the test ends.
+    w.family(
+        "telltale_upstream_group_failover_test_seconds",
+        "gauge",
+        "Seconds left of a failover test of the group (its backups are asked first), rounded up; 0 while none runs.",
+    );
+    let now = Instant::now();
+    for g in &groups {
+        let left = g
+            .failover_test_left(now)
+            .map_or(0, |d| d.as_secs() + u64::from(d.subsec_nanos() > 0));
+        w.sample(
+            "telltale_upstream_group_failover_test_seconds",
+            &[("group", g.name.as_str())],
+            left,
         );
     }
 }

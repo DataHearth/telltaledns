@@ -1936,6 +1936,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, cfg: Config) -> io::Result<()> {
         readiness: Arc::clone(&readiness),
         maintenance,
         drills: Arc::default(),
+        failover_tests: Arc::default(),
         identify: Arc::new(crate::identify::Identifier::open(std::path::Path::new(
             cfg.node.data_dir.as_str(),
         ))),

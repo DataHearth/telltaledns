@@ -102,6 +102,10 @@ pub const SCOPES: &[(&str, &str)] = &[
         "start and end failover drills (a node stops answering chosen devices for up to five minutes)",
     ),
     (
+        "ops:failover_test",
+        "start and end a failover test of an upstream group (at most five minutes; admin only; never a default permission)",
+    ),
+    (
         "cluster:admin",
         "promote a node to primary; change the staged-rollout settings; promote or abort a rollout; pin and unpin the cluster",
     ),
@@ -129,7 +133,8 @@ pub fn oauth_scope(scope: &str) -> bool {
 
 /// The role a scope needs from the token's owner (a token never exceeds its owner).
 fn scope_role(scope: &str) -> Role {
-    if scope == "cluster:admin" || scope == "cluster:upgrade" {
+    // REQ: UPS-014 (ADR-277) — a failover test moves what a group asks first on a node: an admin's.
+    if scope == "cluster:admin" || scope == "cluster:upgrade" || scope == "ops:failover_test" {
         Role::Admin
     } else if scope.starts_with("config:write:")
         || scope.starts_with("ops:")
@@ -359,6 +364,8 @@ fn analytics_extra(p: &str) -> bool {
         || p.strip_prefix("/api/v1/drills/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
         || drill_path(p)
+        // REQ: UPS-014 (ADR-277) — the running failover test and the last results.
+        || failover_test_path(p)
         || p == "/api/v1/clients/affinity"
         // REQ: OPS-014 — a node's version and update state.
         || update_path(p)
@@ -368,6 +375,13 @@ fn analytics_extra(p: &str) -> bool {
 fn update_path(p: &str) -> bool {
     p.strip_prefix("/api/v1/nodes/")
         .and_then(|r| r.strip_suffix("/update"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// REQ: UPS-014 (ADR-277) — `/api/v1/nodes/{id}/failover-test`.
+fn failover_test_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/nodes/")
+        .and_then(|r| r.strip_suffix("/failover-test"))
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
@@ -402,6 +416,10 @@ fn delete_need(p: &str) -> Option<Need> {
     if drill_path(p) {
         return Some(Need::Scope("ops:drill"));
     }
+    // REQ: UPS-014 (ADR-277) — ending a failover test early.
+    if failover_test_path(p) {
+        return Some(Need::Scope("ops:failover_test"));
+    }
     // REQ: OPS-010 — ending maintenance (starting it is a POST).
     maintenance_path(p).then_some(Need::Scope("ops:maintenance"))
 }
@@ -422,6 +440,8 @@ fn post_need(p: &str) -> Option<Need> {
         _ if update_path(p) => Need::Scope("cluster:upgrade"),
         // REQ: CLU-014 — a drill (at most five minutes; never in the default scopes).
         _ if drill_path(p) => Need::Scope("ops:drill"),
+        // REQ: UPS-014 (ADR-277) — a failover test (at most five minutes; admin; never a default).
+        _ if failover_test_path(p) => Need::Scope("ops:failover_test"),
         _ if p.starts_with("/api/v1/alerts/destinations/") && p.ends_with("/test") => {
             Need::Scope("config:write:alerts")
         }
@@ -1157,6 +1177,37 @@ mod tests {
         );
         assert!(parse_scopes(&["root".into()]).is_err());
         assert!(parse_scopes(&[]).is_err());
+    }
+
+    // REQ: UPS-014 (ADR-277) — the permission to start and end a failover test needs an admin
+    // owner, is in no default set and not in `config:write:*`, and the three routes of the test
+    // ask for it (the read one for `analytics:read`, as a drill's does).
+    #[test]
+    fn ups_014_the_failover_test_permission_is_an_admins_and_the_routes_ask_for_it() {
+        let s = parse_scopes(&["ops:failover_test".into()]).unwrap();
+        assert_eq!(implied_role(&s), Role::Admin);
+        let drill = parse_scopes(&["ops:drill".into()]).unwrap();
+        assert_eq!(implied_role(&drill), Role::Operator);
+        assert!(!DEFAULT_SCOPES.contains(&"ops:failover_test"));
+        let all_writes = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!all_writes.contains("ops:failover_test"));
+        let path = "/api/v1/nodes/pi/failover-test";
+        assert_eq!(
+            required(&Method::POST, path),
+            Need::Scope("ops:failover_test")
+        );
+        assert_eq!(
+            required(&Method::DELETE, path),
+            Need::Scope("ops:failover_test")
+        );
+        assert_eq!(required(&Method::GET, path), Need::Scope("analytics:read"));
+        for other in [
+            "/api/v1/nodes/failover-test",
+            "/api/v1/nodes/a/b/failover-test",
+            "/api/v1/nodes//failover-test",
+        ] {
+            assert_eq!(required(&Method::POST, other), Need::Forbidden, "{other}");
+        }
     }
 
     // REQ: DNS-001 (ADR-236) — agents may read `/system/interfaces` with `analytics:read`, and may

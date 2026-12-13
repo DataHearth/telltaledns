@@ -3418,6 +3418,43 @@ impl Backend for ApiBackend {
         Box::pin(async move { r })
     }
 
+    // REQ: UPS-014 (ADR-277) — the failover test of an upstream group on this node (a cluster
+    // routes the call to the node it is for first).
+    fn failover_test_start(
+        &self,
+        node: &str,
+        w: telltale_api::FailoverTestWrite,
+    ) -> telltale_api::BoxFuture<Result<telltale_api::model::FailoverTestStart, Problem>> {
+        let src = Arc::clone(&self.src);
+        if let Err(p) = local_node(&src, node) {
+            return Box::pin(async move { Err(p) });
+        }
+        Box::pin(async move { crate::failover_test::apply(src, w, None).await })
+    }
+
+    fn failover_test_end(
+        &self,
+        node: &str,
+        by: String,
+    ) -> telltale_api::BoxFuture<Result<telltale_api::model::FailoverTestResult, Problem>> {
+        let src = Arc::clone(&self.src);
+        if let Err(p) = local_node(&src, node) {
+            return Box::pin(async move { Err(p) });
+        }
+        Box::pin(async move { crate::failover_test::end_now(src, by, None).await })
+    }
+
+    fn failover_test_status(
+        &self,
+        node: &str,
+    ) -> telltale_api::BoxFuture<Result<telltale_api::model::FailoverTestState, Problem>> {
+        let src = Arc::clone(&self.src);
+        if let Err(p) = local_node(&src, node) {
+            return Box::pin(async move { Err(p) });
+        }
+        Box::pin(async move { Ok(crate::failover_test::status(&src).await) })
+    }
+
     fn drills(
         &self,
         limit: usize,
@@ -10073,3 +10110,9 @@ mod dhcp_push_tests;
 #[cfg(test)]
 #[path = "api_backend_credentials_tests.rs"]
 mod credentials_tests;
+
+// REQ: UPS-014 (ADR-277) — the failover test of an upstream group through the real routes: who may
+// start and end it, what each refusal says, and the audit log's entries.
+#[cfg(test)]
+#[path = "api_backend_failover_test_tests.rs"]
+mod failover_test_tests;

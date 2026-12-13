@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 pub use bootstrap::Bootstrap;
 pub use conn::{Close, ConnSnapshot, ConnStats};
 pub use endpoint::{Endpoint, Host, Protocol};
-pub use group::{Answer, Group, ResolveError, Strategy};
+pub use group::{Answer, FAILOVER_TEST_MAX, Group, ResolveError, Strategy, TestRefusal};
 pub use router::{Router, Selection, parse_qtype};
 pub use tls::{TlsOptions, UpstreamTls, spki_pin, tbs_hash};
 pub use upstream::{

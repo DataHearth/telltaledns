@@ -346,6 +346,23 @@ pub fn tools() -> Vec<Tool> {
                 })
             },
         },
+        // REQ: UPS-014 (ADR-277)
+        Tool {
+            name: "failover_test_status",
+            description: "Read-only. The failover test running on one node and the last five results that node kept in memory (newest first; a restart clears them). A running test has its group, the backups and the regular upstreams, the seconds left, who started it, how many names the backups have answered so far, and the probes that have come back with their verdict. A result has the verdict (passed: every probe passed; partly: some did; failed: none did; no_probes: probes were off or none came back), the probes (the backup, `ok` or the kind of failure: timeout, network, refused, servfail, bad_answer or other, and the milliseconds the node measured), and per upstream the change of its counters while the test ran. The verdict comes from the probes alone: a test the household's traffic did not reach has a verdict too. Start one with plan_failover_test. Needs analytics:read.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "node": {"type": "string", "description": "The node: local (default), or a node's ID, site, or pod name (cluster_status lists them)."}
+            }, "additionalProperties": false})
+            },
+            calls: |a| {
+                let node = s(a, "node").unwrap_or_else(|| "local".to_owned());
+                Ok(vec![(
+                    "failoverTest".into(),
+                    format!("/api/v1/nodes/{}/failover-test", enc(&node)),
+                )])
+            },
+        },
         // REQ: OBS-025 (T13.3)
         Tool {
             name: "identify_device",
@@ -908,6 +925,17 @@ fn need(args: &Value, k: &str) -> Result<String, String> {
     s(args, k).ok_or_else(|| format!("`{k}` is required"))
 }
 
+/// `forSecs` of a failover tool: 60 when left out, else a whole number of seconds (the route checks
+/// the range). Anything else is refused by name, not quietly taken for 60.
+fn for_secs(args: &Value) -> Result<u64, String> {
+    match args.get("forSecs") {
+        None | Some(Value::Null) => Ok(60),
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| "`forSecs`: a whole number of seconds, 15 to 300".to_owned()),
+    }
+}
+
 fn strings(args: &Value, k: &str) -> Vec<String> {
     args.get(k)
         .and_then(Value::as_array)
@@ -1141,7 +1169,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                     (None, false) => (json!({"clients": clients}), clients.join(", ")),
                     (None, true) => (json!("all"), "everyone".to_owned()),
                 };
-                let secs = a.get("forSecs").and_then(Value::as_u64).unwrap_or(60);
+                let secs = for_secs(a)?;
                 let mut body = json!({"forSecs": secs, "targets": targets, "reason": reason});
                 if let Some(m) = s(a, "mode") {
                     if m != "drop" && m != "refused" {
@@ -1154,6 +1182,54 @@ pub fn write_tools() -> Vec<WriteTool> {
                     path: format!("/api/v1/nodes/{}/drill", enc(&node)),
                     body: Some(body),
                     summary: format!("Failover drill on {node} for {secs} s: stop answering {who}"),
+                    merge: None,
+                })
+            },
+        },
+        // REQ: UPS-014 (ADR-277)
+        WriteTool {
+            name: "plan_failover_test",
+            description: "Plans a change (nothing changes until apply_plan). A failover test of one upstream group (it needs backup upstreams) on one node: for 15 to 300 seconds (default 60) the group asks its backups first and its regular upstreams only when a backup is slow or fails, so the names that node looks up through the group go to the backups meanwhile (the answers it gives are cached as usual). Unless `probes` is false, the node also sends up to 6 lookups of made-up names under example.com straight to the backups, the first at the start and the rest spread over the time, and judges the answers (NOERROR and NXDOMAIN pass); failover_test_status then says the verdict: passed, partly, failed, or no_probes. With `probesOnly` it sends only those lookups: no group changes its order and no household name moves, so it is also allowed while the node is in maintenance. The preview lists every precondition (the node is not in maintenance (unless `probesOnly`), no test runs on it, no regular upstream of the group has an open circuit breaker, a backup has a closed one) and says what will be sent. Nothing is saved to the configuration; the test ends by itself, when the node enters maintenance, or when upstream, group, route or listener settings change anywhere in the cluster. Needs the ops:failover_test permission, which no API token has by default and only an admin's API token can hold.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "node": {"type": "string", "description": "The node to test: local (default), or a node's ID, site, or pod name (cluster_status lists them)."},
+                "group": {"type": "string", "description": "The upstream group (it needs backup upstreams)."},
+                "forSecs": {"type": "integer", "minimum": 15, "maximum": 300, "description": "How long (default 60)."},
+                "probes": {"type": "boolean", "description": "Send the lookups of made-up names straight to the backups and judge them (default true)."},
+                "probesOnly": {"type": "boolean", "description": "Send only those lookups: no group changes its order and no household name moves (default false)."},
+                "reason": reason_schema()
+            }, "required": ["group", "reason"], "additionalProperties": false})
+            },
+            effect: Effect::Plan,
+            destructive: false,
+            write: |a| {
+                let node = s(a, "node").unwrap_or_else(|| "local".to_owned());
+                let group = need(a, "group")?;
+                let reason = need(a, "reason")?;
+                let secs = for_secs(a)?;
+                let mut body = json!({"group": group, "forSecs": secs, "reason": reason});
+                for key in ["probes", "probesOnly"] {
+                    match a.get(key) {
+                        None | Some(Value::Null) => {}
+                        Some(Value::Bool(b)) => body[key] = (*b).into(),
+                        Some(_) => return Err(format!("`{key}`: true or false")),
+                    }
+                }
+                let only = body["probesOnly"] == true;
+                let summary = if only {
+                    format!(
+                        "Failover probes of group {group} on {node}: lookups of made-up names go straight to its backups for up to {secs} s; no household name moves"
+                    )
+                } else {
+                    format!(
+                        "Failover test of group {group} on {node} for {secs} s: the group asks its backups first"
+                    )
+                };
+                Ok(Write {
+                    method: "POST",
+                    path: format!("/api/v1/nodes/{}/failover-test", enc(&node)),
+                    body: Some(body),
+                    summary,
                     merge: None,
                 })
             },
@@ -1624,7 +1700,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                 "max_backoff_secs": {"type": "integer", "minimum": 10, "maximum": 300, "description": "upstream: the longest, in seconds, that a benched upstream waits before it is checked again (default 300). The first wait is 10 seconds and doubles after each failed check, up to this. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes)."},
                 "members": {"type": "array", "items": {"type": "string"}, "description": "upstream_group: upstream names."},
                 "strategy": {"type": "string", "enum": ["failover", "round_robin", "weighted", "fastest", "parallel"], "description": "upstream_group: how members are used."},
-                "backup": {"type": "array", "items": {"type": "string"}, "description": "upstream_group: upstream names asked, in this order, only while no member has a closed circuit breaker (every member benched). No backup gets a name while a regular member's breaker is closed. Not members of the group, and not `ecs = \"client\"` upstreams. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes)."},
+                "backup": {"type": "array", "items": {"type": "string"}, "description": "upstream_group: upstream names asked, in this order, only while no member has a closed circuit breaker (every member benched). No backup gets a name while a regular member's breaker is closed, except while an admin has this group ask its backups first for a failover test (ADR-277). Not members of the group, and not `ecs = \"client\"` upstreams. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes)."},
                 "reason": reason_schema()
             }, "required": ["kind", "name", "reason"], "additionalProperties": false})
             },
@@ -3671,6 +3747,141 @@ mod tests {
             doc.contains("No backup gets a name while a regular member's breaker is closed"),
             "{doc}"
         );
+        // REQ: UPS-014 (ADR-277) — the one exception is appended at the end of that sentence.
+        assert!(
+            doc.contains(
+                "is closed, except while an admin has this group ask its backups first for a failover test (ADR-277). Not members"
+            ),
+            "{doc}"
+        );
+    }
+
+    // REQ: UPS-014, AGT-007 (ADR-277) — the failover test tools: the plan tool needs a group and a
+    // reason, POSTs the test to the node (local by default) with the probes as given (left out when
+    // not given: the node's default), says in its summary what happens (a run of probes only says
+    // that no household name moves), and is not marked destructive; the read tool reads the node's
+    // state.
+    #[test]
+    fn ups_014_failover_test_tools() {
+        let t = write_tools()
+            .into_iter()
+            .find(|t| t.name == "plan_failover_test")
+            .unwrap();
+        assert!(matches!(t.effect, Effect::Plan) && !t.destructive);
+        let w =
+            (t.write)(&json!({"group": "default", "reason": "do the backups answer?"})).unwrap();
+        assert_eq!(
+            (w.method, w.path.as_str()),
+            ("POST", "/api/v1/nodes/local/failover-test")
+        );
+        assert_eq!(
+            w.body,
+            Some(json!({"group": "default", "forSecs": 60, "reason": "do the backups answer?"}))
+        );
+        assert!(
+            w.summary.contains("asks its backups first"),
+            "{}",
+            w.summary
+        );
+        let w = (t.write)(
+            &json!({"node": "pi", "group": "g", "forSecs": 30, "probes": false, "reason": "r"}),
+        )
+        .unwrap();
+        assert_eq!(w.path, "/api/v1/nodes/pi/failover-test");
+        assert_eq!(
+            w.body,
+            Some(json!({"group": "g", "forSecs": 30, "probes": false, "reason": "r"}))
+        );
+        let w = (t.write)(&json!({"group": "g", "probesOnly": true, "reason": "r"})).unwrap();
+        assert_eq!(w.body.as_ref().unwrap()["probesOnly"], true);
+        assert!(
+            w.summary.contains("no household name moves"),
+            "{}",
+            w.summary
+        );
+        assert!(
+            (t.write)(&json!({"reason": "r"})).is_err(),
+            "a group is required"
+        );
+        assert!(
+            (t.write)(&json!({"group": "g"})).is_err(),
+            "a reason is required"
+        );
+        assert!(
+            (t.write)(&json!({"group": "g", "probes": "yes", "reason": "r"})).is_err(),
+            "probes is a boolean"
+        );
+        let schema = (t.input_schema)();
+        assert_eq!(schema["required"], json!(["group", "reason"]));
+        assert_eq!(schema["properties"]["forSecs"]["minimum"], 15);
+        assert_eq!(schema["properties"]["forSecs"]["maximum"], 300);
+        assert_eq!(schema["properties"]["probesOnly"]["type"], "boolean");
+        assert!(
+            t.description.contains("ops:failover_test"),
+            "{}",
+            t.description
+        );
+        let r = tools()
+            .into_iter()
+            .find(|t| t.name == "failover_test_status")
+            .unwrap();
+        assert_eq!(
+            (r.calls)(&json!({})).unwrap()[0].1,
+            "/api/v1/nodes/local/failover-test"
+        );
+        assert_eq!(
+            (r.calls)(&json!({"node": "pi"})).unwrap()[0].1,
+            "/api/v1/nodes/pi/failover-test"
+        );
+        assert!(r.description.contains("failover test"), "{}", r.description);
+    }
+
+    // REQ: UPS-014, CLU-014, AGT-001 (ADR-277) — the length of a failover test or drill from agent
+    // tools: left out (or null) it is 60, a whole number goes to the route as it is (the route
+    // checks the range), and anything else (a string, a fraction, a negative number, a boolean, a
+    // list) is refused by name instead of quietly becoming 60.
+    fn assert_for_secs_is_a_whole_number(name: &str) {
+        let tools = write_tools();
+        let t = tools.iter().find(|t| t.name == name).unwrap();
+        let ask = |secs: Option<Value>| {
+            let mut a = json!({"group": "g", "reason": "r"});
+            if let Some(v) = secs {
+                a["forSecs"] = v;
+            }
+            (t.write)(&a)
+        };
+        let secs = |r: Result<Write, String>| {
+            r.ok()
+                .and_then(|w| w.body)
+                .map(|b| b["forSecs"].clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(secs(ask(None)), 60, "{name}: left out");
+        assert_eq!(secs(ask(Some(Value::Null))), 60, "{name}: null");
+        assert_eq!(secs(ask(Some(json!(30)))), 30, "{name}: 30");
+        assert_eq!(secs(ask(Some(json!(300)))), 300, "{name}: 300");
+        for bad in [
+            json!("30"),
+            json!(30.5),
+            json!(-5),
+            json!(true),
+            json!([30]),
+        ] {
+            let e = ask(Some(bad.clone()))
+                .err()
+                .unwrap_or_else(|| panic!("{name}: {bad} was taken"));
+            assert!(e.contains("forSecs"), "{name}: {bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn ups_014_plan_failover_test_refuses_a_for_secs_that_is_not_a_whole_number() {
+        assert_for_secs_is_a_whole_number("plan_failover_test");
+    }
+
+    #[test]
+    fn clu_014_plan_failover_drill_refuses_a_for_secs_that_is_not_a_whole_number() {
+        assert_for_secs_is_a_whole_number("plan_failover_drill");
     }
 
     // REQ: UPS-006, AGT-007 (ADR-276) — the upstream tool carries `max_backoff_secs` into the

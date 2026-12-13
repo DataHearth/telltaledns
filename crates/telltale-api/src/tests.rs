@@ -2071,8 +2071,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // /listen-interfaces/default.
     // 124 with API-002's /presets/lists; 125 with OPS-004 (ADR-240)'s /outbound-proxy/default;
     // 126 with API-014 (ADR-268)'s /settings/export; 127 with its /settings/import; 128 with
-    // API-015's /reverse-dns/default.
-    assert_eq!(paths.len(), 128);
+    // API-015's /reverse-dns/default; 129 with UPS-014's /nodes/{id}/failover-test.
+    assert_eq!(paths.len(), 129);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -4180,6 +4180,267 @@ async fn clu_014_drill_requests_over_http() {
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     let (s, _, v) = send(&app, get("/api/v1/nodes/local/drill")).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+}
+
+// REQ: UPS-014 (ADR-277) — the failover test's requests are checked before the backend sees them
+// (a length outside 15 to 300, a reason on two lines, a field the request doesn't have, a blank group
+// are refused with the failover test's own codes and wording: nothing of a drill's), starting and
+// ending are the admin's (an operator and a viewer are 403, no credentials 401), reading is any
+// signed-in user's, and a valid request reaches the backend (this test backend has no failover
+// tests: 503). What an API token for agent tools needs is the next test's.
+#[tokio::test]
+async fn ups_014_failover_test_requests_over_http() {
+    let (app, _) = app();
+    let operator = bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let viewer = bearer_for(&app, "vic", auth::Role::Viewer, "read");
+    let call = |method: &str, token: Option<&str>, body: Option<&str>| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri("/api/v1/nodes/local/failover-test");
+        if let Some(t) = token {
+            req = req.header("authorization", format!("Bearer {t}"));
+        }
+        match body {
+            Some(b) => req
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_owned()))
+                .unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        }
+    };
+    let code = |v: &serde_json::Value| v["code"].as_str().map(str::to_owned);
+    for (body, what) in [
+        (r#"{"group":"default","forSecs":301}"#, "301 s"),
+        (r#"{"group":"default","forSecs":14}"#, "14 s"),
+        (r#"{"group":"default","reason":"a\nb"}"#, "two lines"),
+        (r#"{"group":"  "}"#, "a blank group"),
+    ] {
+        let (s, _, v) = send(&app, call("POST", Some(&app.bearer), Some(body))).await;
+        assert_eq!(
+            (s, code(&v).as_deref()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("failover_test_request")
+            ),
+            "{what}: {v}"
+        );
+        let text = v.to_string();
+        assert!(!text.contains("drill"), "{what}: {text}");
+    }
+    let (_, _, v) = send(
+        &app,
+        call(
+            "POST",
+            Some(&app.bearer),
+            Some(r#"{"group":"default","forSecs":301}"#),
+        ),
+    )
+    .await;
+    assert!(v["hint"].as_str().unwrap().contains("15 to 300"), "{v}");
+    for body in [
+        r#"{"group":"default","raiseAlerts":true}"#,
+        r#"{"forSecs":30}"#,
+    ] {
+        let (s, _, v) = send(&app, call("POST", Some(&app.bearer), Some(body))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
+    }
+    let ok = r#"{"group":"default","forSecs":30,"reason":"do the backups answer?"}"#;
+    for (who, token) in [("operator", &operator), ("viewer", &viewer)] {
+        let (s, _, v) = send(&app, call("POST", Some(token), Some(ok))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+        let (s, _, v) = send(&app, call("DELETE", Some(token), None)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who}: {v}");
+    }
+    let (s, _, _) = send(&app, call("POST", None, Some(ok))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // The admin's valid request reaches the backend, which has none.
+    let (s, _, v) = send(&app, call("POST", Some(&app.bearer), Some(ok))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let (s, _, v) = send(&app, call("DELETE", Some(&app.bearer), None)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let (s, _, v) = send(&app, call("GET", Some(&viewer), None)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+}
+
+/// REQ: UPS-014, AGT-004 (ADR-277) — a dry run, an end and the read ask for the same role and
+/// permission as the start they belong to: an operator and a viewer are 403 on a dry run and on an
+/// end, no credentials are 401 (also on the read), the admin reaches the backend; an API token for
+/// agent tools needs `ops:failover_test` for the dry run, `analytics:read` for the read, and an
+/// owner who is an admin; and a change made with agent tools says why (400 without the reason).
+#[tokio::test]
+async fn ups_014_a_dry_run_and_the_read_ask_for_the_same_role_and_permission() {
+    let (app, _) = app();
+    let operator = bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let viewer = bearer_for(&app, "vic", auth::Role::Viewer, "read");
+    let req = |method: &str, token: Option<&str>, query: &str, reason: bool| {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/nodes/local/failover-test{query}"))
+            .header("content-type", "application/json");
+        if let Some(t) = token {
+            b = b.header("authorization", format!("Bearer {t}"));
+        }
+        if reason {
+            b = b.header("x-telltale-reason", "do the backups answer?");
+        }
+        b.body(Body::from(r#"{"group":"default","forSecs":30}"#.to_owned()))
+            .unwrap()
+    };
+    for (who, token) in [
+        ("operator", Some(operator.as_str())),
+        ("viewer", Some(viewer.as_str())),
+        ("nobody", None),
+    ] {
+        let want = if token.is_none() {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        let (s, _, v) = send(&app, req("POST", token, "?dryRun=true", false)).await;
+        assert_eq!(s, want, "dry run POST by {who}: {v}");
+        let (s, _, v) = send(&app, req("DELETE", token, "", false)).await;
+        assert_eq!(s, want, "DELETE by {who}: {v}");
+    }
+    let (s, _, v) = send(&app, req("GET", None, "", false)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "unauthenticated GET: {v}");
+    let (s, _, v) = send(
+        &app,
+        req("POST", Some(app.bearer.as_str()), "?dryRun=true", false),
+    )
+    .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "admin dry run: {v}");
+    // An API token for agent tools: the dry run is the same route and the same permission.
+    let bare = agent_token(&app, "ft-bare", &["ops:drill", "analytics:read"]).await;
+    let (s, _, v) = send(&app, req("POST", Some(bare.as_str()), "?dryRun=true", true)).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "API token without the permission: {v}"
+    );
+    let with = agent_token(&app, "ft-with", &["ops:failover_test", "analytics:read"]).await;
+    let (s, _, v) = send(&app, req("POST", Some(with.as_str()), "?dryRun=true", true)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "API token with it: {v}");
+    // A change made with agent tools says why, a dry run and a start alike.
+    for query in ["?dryRun=true", ""] {
+        let (s, _, v) = send(&app, req("POST", Some(with.as_str()), query, false)).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_parameter")),
+            "API token with it, no reason{query}: {v}"
+        );
+    }
+    let only = agent_token(&app, "ft-only", &["ops:failover_test"]).await;
+    let (s, _, v) = send(&app, req("GET", Some(only.as_str()), "", true)).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "the read needs analytics:read: {v}"
+    );
+    // An operator's API token with the permission is an operator's: the dry run is refused too.
+    let olga = app.auth.state().user_by_name("olga").unwrap().unwrap();
+    let (id, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    app.auth
+        .state()
+        .create_token(
+            &id,
+            olga.id,
+            "tests",
+            &auth::crypto::secret_hash(&secret),
+            "write",
+            None,
+            auth_now(),
+        )
+        .unwrap();
+    app.auth
+        .state()
+        .set_token_agent(&id, "ops:failover_test analytics:read", None, None)
+        .unwrap();
+    let operators = format!("tt_{id}_{secret}");
+    let (s, _, v) = send(
+        &app,
+        req("POST", Some(operators.as_str()), "?dryRun=true", true),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "an operator's API token, dry run: {v}"
+    );
+}
+
+/// REQ: UPS-014, AGT-004 (ADR-277) — an API token for agent tools starts and ends a failover test
+/// only with the permission `ops:failover_test` (and says why, as an API token for agent tools must
+/// with every change): without it the start and the end are 403; with it, an API token whose owner is an
+/// admin reaches the backend, and one whose owner is an operator does not.
+#[tokio::test]
+async fn ups_014_agent_tools_need_a_permission_of_their_own_to_start_or_end_a_failover_test() {
+    let (app, _) = app();
+    let _ = bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let call = |method: &str, token: &str, body: Option<&str>| {
+        let req = Request::builder()
+            .method(method)
+            .uri("/api/v1/nodes/local/failover-test")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-telltale-reason", "do the backups answer?");
+        match body {
+            Some(b) => req
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_owned()))
+                .unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        }
+    };
+    let ok = r#"{"group":"default","forSecs":30,"reason":"do the backups answer?"}"#;
+    let agent = agent_token(
+        &app,
+        "ft-without",
+        &["ops:drill", "ops:maintenance", "analytics:read"],
+    )
+    .await;
+    for method in ["POST", "DELETE"] {
+        let (s, _, v) = send(&app, call(method, &agent, Some(ok))).await;
+        assert_eq!(
+            s,
+            StatusCode::FORBIDDEN,
+            "without the permission {method}: {v}"
+        );
+    }
+    let (s, _, v) = send(&app, call("GET", &agent, None)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "the read: {v}");
+    let admins = agent_token(&app, "ft-with", &["ops:failover_test", "analytics:read"]).await;
+    for method in ["POST", "DELETE", "GET"] {
+        let (s, _, v) = send(&app, call(method, &admins, Some(ok))).await;
+        assert_eq!(
+            s,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "an admin's {method}: {v}"
+        );
+    }
+    // An API token whose owner is an operator (an admin when it was made, say) can't use it: an API token
+    // never exceeds its owner's role.
+    let olga = app.auth.state().user_by_name("olga").unwrap().unwrap();
+    let (id, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    app.auth
+        .state()
+        .create_token(
+            &id,
+            olga.id,
+            "tests",
+            &auth::crypto::secret_hash(&secret),
+            "write",
+            None,
+            auth_now(),
+        )
+        .unwrap();
+    app.auth
+        .state()
+        .set_token_agent(&id, "ops:failover_test analytics:read", None, None)
+        .unwrap();
+    let operators = format!("tt_{id}_{secret}");
+    for method in ["POST", "DELETE"] {
+        let (s, _, v) = send(&app, call(method, &operators, Some(ok))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "an operator's {method}: {v}");
+    }
 }
 
 /// REQ: CLU-004, CLU-002 (ADR-174) — a backend whose federated reads wait on a gate, the way a
@@ -7918,4 +8179,151 @@ async fn api_016_a_remove_plan_passes_simulate_to_the_dry_run() {
     );
     let second = seen[1].clone().expect("the automatic one is asked for");
     assert_eq!((second.window, second.auto), (None, true), "{seen:?}");
+}
+
+/// REQ: UPS-014, AGT-007 (ADR-277) — a backend that records the failover tests it was asked to
+/// start and answers the way the real one does: a start says the configuration version it was
+/// checked against, and a dry run starts nothing.
+struct FailoverBackend {
+    inner: Fake,
+    starts: Mutex<Vec<crate::FailoverTestWrite>>,
+}
+
+impl Backend for FailoverBackend {
+    fake_reads!();
+    fn config_version(&self) -> u64 {
+        9
+    }
+    fn failover_test_start(
+        &self,
+        node: &str,
+        w: crate::FailoverTestWrite,
+    ) -> BoxFuture<Result<crate::model::FailoverTestStart, Problem>> {
+        self.starts.lock().unwrap().push(w.clone());
+        let out = crate::model::FailoverTestStart {
+            id: if w.dry_run {
+                String::new()
+            } else {
+                "ft1-aaaaaaaa".into()
+            },
+            node: node.to_owned(),
+            group: w.group,
+            dry_run: w.dry_run,
+            for_secs: w.for_secs,
+            preview: "For 30 seconds the group asks its backups first.".into(),
+            probes: w.probes,
+            probes_only: w.probes_only,
+            ..Default::default()
+        };
+        Box::pin(async move { Ok(out) })
+    }
+}
+
+/// REQ: UPS-014, AGT-001, AGT-007 (ADR-277) — `plan_failover_test` makes a plan: its dry run is the
+/// REST start with `dryRun`, it keeps the configuration version the dry run reports (a plan
+/// without one is refused), and applying it starts the test once, with the reason.
+#[tokio::test]
+async fn ups_014_a_failover_test_plan_is_made_and_applied() {
+    let backend = Arc::new(FailoverBackend {
+        inner: Fake::default(),
+        starts: Mutex::new(Vec::new()),
+    });
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(&app, "tester", &["ops:failover_test", "analytics:read"]).await;
+    let args = serde_json::json!({
+        "node": "local", "group": "default", "forSecs": 30, "probesOnly": true,
+        "reason": "do the backups answer?"
+    });
+    let made = mcp_call(&app, &agent, "plan_failover_test", args.clone()).await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let plan = &made["result"]["structuredContent"];
+    assert_eq!(plan["state"], "ready", "{made}");
+    assert_eq!(plan["preview"]["configVersion"], 9, "{made}");
+    assert_eq!(plan["preview"]["probesOnly"], true, "{made}");
+    let id = plan["planId"].as_str().unwrap().to_owned();
+    let seen = backend.starts.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].dry_run && seen[0].probes_only && seen[0].for_secs == 30);
+    // Agent tools without the permission can't plan one: the dry run is the same route.
+    let bare = agent_token(&app, "bare", &["analytics:read", "ops:drill"]).await;
+    let denied = mcp_call(&app, &bare, "plan_failover_test", args).await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert_eq!(backend.starts.lock().unwrap().len(), 1, "{denied}");
+    // The plan's apply starts it, once.
+    let applied = mcp_call(
+        &app,
+        &agent,
+        "apply_plan",
+        serde_json::json!({ "planId": id }),
+    )
+    .await;
+    assert_eq!(applied["result"]["isError"], false, "{applied}");
+    let seen = backend.starts.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(!seen[1].dry_run && seen[1].probes_only, "{seen:?}");
+    assert_eq!(seen[1].reason, "do the backups answer?", "{seen:?}");
+}
+
+/// REQ: CLU-014, AGT-007 — a backend whose drill answers a dry run the way the real node does: it
+/// says what it would do, and the configuration version is the backend's own.
+struct DrillBackend {
+    inner: Fake,
+}
+
+impl Backend for DrillBackend {
+    fake_reads!();
+    fn config_version(&self) -> u64 {
+        9
+    }
+    fn drill(
+        &self,
+        node: &str,
+        w: crate::DrillWrite,
+    ) -> BoxFuture<Result<crate::model::DrillStart, Problem>> {
+        let out = crate::model::DrillStart {
+            node: node.to_owned(),
+            dry_run: matches!(w, crate::DrillWrite::Start { dry_run: true, .. }),
+            preview: "For 30 seconds the node stops answering the group iot.".into(),
+            ..Default::default()
+        };
+        Box::pin(async move { Ok(out) })
+    }
+}
+
+/// REQ: CLU-014, AGT-001, AGT-007 — `plan_failover_drill` makes a plan: its dry run is the REST
+/// start with `dryRun`, it keeps the configuration version the dry run reports (a plan without one
+/// is refused), and a drill's answer to the REST start says that version too.
+#[tokio::test]
+async fn clu_014_a_failover_drill_plan_is_made_and_keeps_the_config_version() {
+    let backend = Arc::new(DrillBackend {
+        inner: Fake::default(),
+    });
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(&app, "tester", &["ops:drill", "analytics:read"]).await;
+    let made = mcp_call(
+        &app,
+        &agent,
+        "plan_failover_drill",
+        serde_json::json!({"group": "iot", "forSecs": 30, "reason": "does the second server work?"}),
+    )
+    .await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let plan = &made["result"]["structuredContent"];
+    assert_eq!(plan["state"], "ready", "{made}");
+    assert_eq!(plan["preview"]["configVersion"], 9, "{made}");
+    // The REST start says the version too, on a dry run and on a start.
+    let body =
+        r#"{"targets":{"group":"iot"},"forSecs":30,"reason":"does the second server work?"}"#;
+    for (query, status) in [("?dryRun=true", StatusCode::OK), ("", StatusCode::CREATED)] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/nodes/local/drill{query}"))
+            .header("authorization", format!("Bearer {}", app.bearer))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, status, "{query}: {v}");
+        assert_eq!(v["configVersion"], 9, "{query}: {v}");
+    }
 }

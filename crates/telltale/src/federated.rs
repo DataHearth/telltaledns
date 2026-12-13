@@ -506,6 +506,16 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::drill::handle(src, cluster, peer, body, ephemeral).await;
             }
+            if kind == crate::failover_test::KIND {
+                // REQ: UPS-014 (ADR-277) — a failover test started or ended here (a user acted
+                // elsewhere; never through an ephemeral member), or a read of it.
+                // REQ: CLU-009 (ADR-252) — a peer the registry doesn't list is answered none of
+                // it.
+                if !listed {
+                    return Err(NOT_LISTED.into());
+                }
+                return crate::failover_test::handle(src, cluster, peer, body, ephemeral).await;
+            }
             if kind == crate::rollout::surface::KIND {
                 // REQ: CLU-013 — a replica's rollout request (a user acted there). An ephemeral
                 // member serves no UI: nothing comes through it.
@@ -2485,6 +2495,61 @@ impl Backend for Federated {
                     serde_json::from_slice(&reply)
                         .map_err(|e| Problem::internal(format!("unreadable answer: {e}")))
                 })
+            }
+            Err(p) => Box::pin(async move { Err(p) }),
+        }
+    }
+    // REQ: UPS-014 (ADR-277) — a failover test is the node's own state, like a drill: a request
+    // for another node goes to that node.
+    fn failover_test_start(
+        &self,
+        node: &str,
+        w: telltale_api::FailoverTestWrite,
+    ) -> BoxFuture<Result<telltale_api::model::FailoverTestStart, Problem>> {
+        match self.own_state_node(
+            node,
+            "A failover test is the node's own state, so the node must be up to take it.",
+        ) {
+            Ok(None) => self.local.failover_test_start("local", w),
+            Ok(Some(peer)) => {
+                let cluster = Arc::clone(&self.cluster);
+                let label = self.label_of(&peer);
+                Box::pin(crate::failover_test::send_start(cluster, peer, label, w))
+            }
+            Err(p) => Box::pin(async move { Err(p) }),
+        }
+    }
+    fn failover_test_end(
+        &self,
+        node: &str,
+        by: String,
+    ) -> BoxFuture<Result<telltale_api::model::FailoverTestResult, Problem>> {
+        match self.own_state_node(
+            node,
+            "A failover test is the node's own state, so the node must be up to end it.",
+        ) {
+            Ok(None) => self.local.failover_test_end("local", by),
+            Ok(Some(peer)) => {
+                let cluster = Arc::clone(&self.cluster);
+                let label = self.label_of(&peer);
+                Box::pin(crate::failover_test::send_end(cluster, peer, label, by))
+            }
+            Err(p) => Box::pin(async move { Err(p) }),
+        }
+    }
+    fn failover_test_status(
+        &self,
+        node: &str,
+    ) -> BoxFuture<Result<telltale_api::model::FailoverTestState, Problem>> {
+        match self.own_state_node(
+            node,
+            "A failover test is the node's own state, so the node must be up to answer.",
+        ) {
+            Ok(None) => self.local.failover_test_status("local"),
+            Ok(Some(peer)) => {
+                let cluster = Arc::clone(&self.cluster);
+                let label = self.label_of(&peer);
+                Box::pin(crate::failover_test::send_status(cluster, peer, label))
             }
             Err(p) => Box::pin(async move { Err(p) }),
         }
@@ -4495,9 +4560,10 @@ mod ephemeral_tests {
     /// REQ: CLU-002, CLU-009, CLU-005 (ADR-252) — a peer the registry doesn't list (a certificate
     /// that outlived its entry, or a node the registry hasn't been told of yet) is answered none of
     /// the reads: not `api.read`, not the device names, not the workload table, and none of the
-    /// drill calls (a list, a report, the seen table, a window, a relay). A pod that is listed
-    /// still gets the device names, may pull the workload table, which its start waits for, and
-    /// relays drill calls through the primary.
+    /// drill calls (a list, a report, the seen table, a window, a relay) and none of the failover
+    /// test's (UPS-014: its state, a start, an end). A pod that is listed still gets the device
+    /// names, may pull the workload table, which its start waits for, and relays drill calls
+    /// through the primary.
     #[tokio::test]
     async fn clu_009_a_peer_the_registry_does_not_list_is_answered_no_read_or_drill_call() {
         let (handler, _dir, _data) = handler_with_a_pod();
@@ -4530,6 +4596,35 @@ mod ephemeral_tests {
                     skip: Vec::new(),
                 }),
             ),
+            // REQ: UPS-014 (ADR-277) — the failover test's calls, a read and the two writes.
+            (
+                crate::failover_test::KIND,
+                serde_json::to_vec(&crate::failover_test::Op::Status).unwrap(),
+            ),
+            (
+                crate::failover_test::KIND,
+                serde_json::to_vec(&crate::failover_test::Op::End {
+                    by: "olga".into(),
+                    sent_ms: crate::maintenance::now_ms(),
+                })
+                .unwrap(),
+            ),
+            (
+                crate::failover_test::KIND,
+                serde_json::to_vec(&crate::failover_test::Op::Start {
+                    write: telltale_api::FailoverTestWrite {
+                        group: "default".into(),
+                        for_secs: 60,
+                        reason: String::new(),
+                        by: "olga".into(),
+                        dry_run: true,
+                        probes: false,
+                        probes_only: false,
+                    },
+                    sent_ms: crate::maintenance::now_ms(),
+                })
+                .unwrap(),
+            ),
         ] {
             let e = handler("a-stranger".into(), kind.into(), body.clone())
                 .await
@@ -4555,6 +4650,76 @@ mod ephemeral_tests {
                 .await
                 .is_ok()
         );
+    }
+
+    /// REQ: UPS-014, CLU-009 (ADR-277, ADR-252) — a peer's failover test call: a resolver pod (an
+    /// ephemeral member) may read the state and may not start or end a test; a request older than 30
+    /// seconds is dropped; a listed replica's request is answered with the controller's own
+    /// problem (an unknown group is `failover_test_request`, an end with nothing running is
+    /// `not_found`), and its read is the node's state.
+    #[tokio::test]
+    async fn ups_014_a_failover_test_call_is_refused_to_a_pod_and_to_a_stale_request() {
+        use telltale_api::FailoverTestWrite;
+        use telltale_api::model::{FailoverTestResult, FailoverTestStart, FailoverTestState};
+        use telltale_api::problem::Code;
+        let (handler, _dir, _data) = handler_with_a_pod();
+        let ask = |peer: &str, op: &crate::failover_test::Op| {
+            handler(
+                peer.into(),
+                crate::failover_test::KIND.into(),
+                serde_json::to_vec(op).unwrap(),
+            )
+        };
+        let write = |group: &str| FailoverTestWrite {
+            group: group.into(),
+            for_secs: 60,
+            reason: "do the backups answer?".into(),
+            by: "olga".into(),
+            dry_run: true,
+            probes: false,
+            probes_only: false,
+        };
+        let fresh = crate::maintenance::now_ms;
+        let start = |group: &str, sent_ms: u64| crate::failover_test::Op::Start {
+            write: write(group),
+            sent_ms,
+        };
+        let end = |sent_ms: u64| crate::failover_test::Op::End {
+            by: "olga".into(),
+            sent_ms,
+        };
+        // A pod reads and changes nothing.
+        let e = ask("pod-1", &start("default", fresh())).await.unwrap_err();
+        assert!(e.contains("ephemeral member can't change"), "{e}");
+        let e = ask("pod-1", &end(fresh())).await.unwrap_err();
+        assert!(e.contains("ephemeral member can't change"), "{e}");
+        let state = ask("pod-1", &crate::failover_test::Op::Status)
+            .await
+            .unwrap();
+        crate::forward::decode_answer::<FailoverTestState>(&state).expect("a pod reads the state");
+        // A request the sender gave up on is dropped.
+        let old = fresh() - 31_000;
+        for op in [start("default", old), end(old)] {
+            let e = ask("replica-1", &op).await.unwrap_err();
+            assert!(e.contains("too old"), "{e}");
+        }
+        // A listed replica gets the controller's answers.
+        let r = ask("replica-1", &start("nope", fresh())).await.unwrap();
+        let p = crate::forward::decode_answer::<FailoverTestStart>(&r).unwrap_err();
+        assert_eq!(p.code, Code::FailoverTestRequest, "{p:?}");
+        let r = ask("replica-1", &end(fresh())).await.unwrap();
+        let p = crate::forward::decode_answer::<FailoverTestResult>(&r).unwrap_err();
+        assert_eq!(p.code, Code::NotFound, "{p:?}");
+        let r = ask("replica-1", &crate::failover_test::Op::Status)
+            .await
+            .unwrap();
+        let state = crate::forward::decode_answer::<FailoverTestState>(&r).unwrap();
+        assert!(state.active.is_none() && state.recent.is_empty());
+        // A stranger gets none of it (`clu_009_...no_read_or_drill_call` walks the whole list).
+        let e = ask("a-stranger", &crate::failover_test::Op::Status)
+            .await
+            .unwrap_err();
+        assert!(e.contains("registry"), "{e}");
     }
 
     /// REQ: OPS-010, OPS-014 — maintenance and updates find their node the same way (one helper):

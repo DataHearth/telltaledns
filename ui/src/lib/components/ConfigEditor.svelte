@@ -8,6 +8,11 @@
     /** `secret`: typed, never shown back (T8.2, ADR-181: a router's key or password). */
     type: 'text' | 'number' | 'select' | 'multi' | 'lines' | 'bool' | 'secret';
     options?: string[];
+    /** `multi` only: the options from the draft's other values, read again as they change (UPS-013: a backup is
+     *  offered only if it is not a member of the draft). Values already chosen stay listed. */
+    optionsFor?: (values: Record<string, unknown>) => string[];
+    /** `multi` only: an empty list is left out of the body, as for every other kind of field (UPS-013: `backup`). */
+    omitEmpty?: boolean;
     /** How `select`/`multi` options read (CLU-013: node IDs by their site or pod). */
     optionLabels?: Record<string, string>;
     placeholder?: string;
@@ -62,6 +67,7 @@
     noun,
     fields,
     summary,
+    detail,
     onchanged,
     help,
     rowAction,
@@ -84,6 +90,8 @@
     noun: string;
     fields: Field[];
     summary: (def: Record<string, unknown>) => string;
+    /** More of an entry's row, under its summary (UPS-013: a group's backups). */
+    detail?: Snippet<[Record<string, unknown>]>;
     onchanged?: () => void;
     help?: string;
     /** A button on each row (T9.6: "Send test"); `run` returns what to show. */
@@ -249,7 +257,7 @@
     for (const f of fields) if (f.fromText) v[f.key] = f.fromText(texts[f.key] ?? '');
     for (const f of fields) {
       const x = v[f.key];
-      if (x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && f.type !== 'multi')) delete v[f.key];
+      if (x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && (f.type !== 'multi' || f.omitEmpty))) delete v[f.key];
     }
     return v;
   }
@@ -359,7 +367,7 @@
                 {@const st = status?.(e)}
                 <tr data-testid="entry-row">
                   <td><strong translate="no">{e.name}</strong><span class="badge {cls}">{label}</span>{#if st}<span class="badge {st.cls}" data-testid="entry-status">{st.text}</span>{/if}</td>
-                  <td class="small muted">{e.definition ? summary(e.definition as Record<string, unknown>) : t('left out of the configuration')}</td>
+                  <td class="small muted">{e.definition ? summary(e.definition as Record<string, unknown>) : t('left out of the configuration')}{#if detail && e.definition}{@render detail(e.definition as Record<string, unknown>)}{/if}</td>
                   {#if writable}
                     <td class="actions">
                       {#if rowAction && e.source !== 'hidden'}
@@ -439,9 +447,9 @@
               <!-- Values chosen earlier that aren't offered now (a node gone) stay visible. -->
               {@const chosen = (editing.values[f.key] as string[] | undefined) ?? []}
               <span class="multi" role="group" aria-label={f.label}>
-                {#each [...new Set([...(f.options ?? []), ...chosen])] as o (o)}
+                {#each [...new Set([...(f.optionsFor?.(editing.values) ?? f.options ?? []), ...chosen])] as o (o)}
                   {@const arr = (editing.values[f.key] as string[] | undefined) ?? []}
-                  <label class="check"
+                  <label class="check" translate={f.optionLabels ? undefined : 'no'}
                     ><input
                       type="checkbox"
                       checked={arr.includes(o)}

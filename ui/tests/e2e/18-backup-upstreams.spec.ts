@@ -26,7 +26,9 @@ const RULE = makeRule({ data: DATA, help: HELP, messages: MESSAGES });
 
 /** What the file makes: two upstreams, groups that use them as backups (`pair` asks spare-b before spare-a), and the groups its tests save. */
 const SPARE = ['spare-a', 'spare-b'];
-const GROUPS = ['pair', 'solo', 'fresh', 'edit'];
+// Six backups with ordinary names (10 to 12 characters) for the 360 px tests only: `many` is made inside them and removed again.
+const MANY = ['backup-one', 'backup-two', 'backup-three', 'backup-four', 'backup-five', 'backup-six'];
+const GROUPS = ['pair', 'solo', 'fresh', 'edit', 'many'];
 // One sentence says it on the form and under the groups (the languages' coverage leaves room for three new messages: this, the
 // label of the field and of the line of a group's backups, and the chip).
 const HELP_LINE = 'A backup is asked only while every regular member is benched, in the order they were chosen.';
@@ -73,7 +75,7 @@ async function admin(browser: Browser) {
 
 async function clean(page: Page) {
   for (const g of GROUPS) await drop(page, 'upstream-groups', g);
-  for (const u of SPARE) await drop(page, 'upstreams', u);
+  for (const u of [...SPARE, ...MANY]) await drop(page, 'upstreams', u);
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -407,23 +409,39 @@ for (const [name, query] of [
   test(`ups_013 the Upstreams page with backups, and the form with its field, fit 360 px (${name})`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await signIn(page);
-    await page.goto(`/${query}#/upstreams`);
-    await expect(entry(page, 'pair').getByTestId('group-backup')).toBeVisible();
-    await expect(page.getByTestId('backup-of').first()).toBeVisible();
-    const closed = await overflow(page);
-    expect(closed.wide, 'what sticks out of the page').toEqual([]);
-    expect(closed.over, 'the page reaches past the window').toBeLessThanOrEqual(0);
-    await page.getByTestId('editor-upstream_group').locator('.head > button').click();
-    const form = page.getByRole('dialog');
-    // The names of the fields are in the pseudo locale: the backups are the second group.
-    const field = form.getByRole('group').nth(1);
-    await expect(field.getByRole('checkbox').first()).toBeVisible();
-    await field.getByRole('checkbox').first().check();
-    // The form is its own scroll box: the field and its line stay inside the window.
-    const box = await field.boundingBox();
-    expect(box!.x + box!.width, 'the field stays inside the window').toBeLessThanOrEqual(360);
-    const open = await overflow(page);
-    expect(open.wide, 'what sticks out of the page, with the form open').toEqual([]);
-    expect(open.over, 'the page reaches past the window, with the form open').toBeLessThanOrEqual(0);
+    // A group with six backups of ordinary names: the helper above skips what is inside the table's scroll box, so the line of
+    // backups is measured against that box itself.
+    for (const u of MANY) await put(page, 'upstreams', u, { url: 'udp://127.0.0.1:9' });
+    try {
+      await put(page, 'upstream-groups', 'many', { members: ['router'], backup: MANY });
+      await page.goto(`/${query}#/upstreams`);
+      await expect(entry(page, 'pair').getByTestId('group-backup')).toBeVisible();
+      await expect(page.getByTestId('backup-of').first()).toBeVisible();
+      const line = entry(page, 'many').getByTestId('group-backup');
+      await expect(line.locator('.chip')).toHaveCount(MANY.length);
+      const wrap = line.locator("xpath=ancestor::div[contains(@class, 'table-wrap')]");
+      const room = await wrap.evaluate((e) => e.clientWidth);
+      const lineBox = await line.boundingBox();
+      expect(room, 'the table box of the groups is narrower than the window').toBeLessThan(360);
+      expect(lineBox!.width, 'the line of six backups is narrower than the table box it is in').toBeLessThanOrEqual(room);
+      const closed = await overflow(page);
+      expect(closed.wide, 'what sticks out of the page').toEqual([]);
+      expect(closed.over, 'the page reaches past the window').toBeLessThanOrEqual(0);
+      await page.getByTestId('editor-upstream_group').locator('.head > button').click();
+      const form = page.getByRole('dialog');
+      // The names of the fields are in the pseudo locale: the backups are the second group.
+      const field = form.getByRole('group').nth(1);
+      await expect(field.getByRole('checkbox').first()).toBeVisible();
+      await field.getByRole('checkbox').first().check();
+      // The form is its own scroll box: the field and its line stay inside the window.
+      const box = await field.boundingBox();
+      expect(box!.x + box!.width, 'the field stays inside the window').toBeLessThanOrEqual(360);
+      const open = await overflow(page);
+      expect(open.wide, 'what sticks out of the page, with the form open').toEqual([]);
+      expect(open.over, 'the page reaches past the window, with the form open').toBeLessThanOrEqual(0);
+    } finally {
+      await drop(page, 'upstream-groups', 'many');
+      for (const u of MANY) await drop(page, 'upstreams', u);
+    }
   });
 }

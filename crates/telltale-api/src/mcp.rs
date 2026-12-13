@@ -925,6 +925,17 @@ fn need(args: &Value, k: &str) -> Result<String, String> {
     s(args, k).ok_or_else(|| format!("`{k}` is required"))
 }
 
+/// `forSecs` of a failover tool: 60 when left out, else a whole number of seconds (the route checks
+/// the range). Anything else is refused by name, not quietly taken for 60.
+fn for_secs(args: &Value) -> Result<u64, String> {
+    match args.get("forSecs") {
+        None | Some(Value::Null) => Ok(60),
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| "`forSecs`: a whole number of seconds, 15 to 300".to_owned()),
+    }
+}
+
 fn strings(args: &Value, k: &str) -> Vec<String> {
     args.get(k)
         .and_then(Value::as_array)
@@ -1158,7 +1169,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                     (None, false) => (json!({"clients": clients}), clients.join(", ")),
                     (None, true) => (json!("all"), "everyone".to_owned()),
                 };
-                let secs = a.get("forSecs").and_then(Value::as_u64).unwrap_or(60);
+                let secs = for_secs(a)?;
                 let mut body = json!({"forSecs": secs, "targets": targets, "reason": reason});
                 if let Some(m) = s(a, "mode") {
                     if m != "drop" && m != "refused" {
@@ -1195,7 +1206,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                 let node = s(a, "node").unwrap_or_else(|| "local".to_owned());
                 let group = need(a, "group")?;
                 let reason = need(a, "reason")?;
-                let secs = a.get("forSecs").and_then(Value::as_u64).unwrap_or(60);
+                let secs = for_secs(a)?;
                 let mut body = json!({"group": group, "forSecs": secs, "reason": reason});
                 for key in ["probes", "probesOnly"] {
                     match a.get(key) {
@@ -3815,6 +3826,54 @@ mod tests {
             "/api/v1/nodes/pi/failover-test"
         );
         assert!(r.description.contains("failover test"), "{}", r.description);
+    }
+
+    // REQ: UPS-014, CLU-014, AGT-001 (ADR-277) — the length of a failover test or drill from agent
+    // tools: left out (or null) it is 60, a whole number goes to the route as it is (the route
+    // checks the range), and anything else (a string, a fraction, a negative number, a boolean, a
+    // list) is refused by name instead of quietly becoming 60.
+    fn assert_for_secs_is_a_whole_number(name: &str) {
+        let tools = write_tools();
+        let t = tools.iter().find(|t| t.name == name).unwrap();
+        let ask = |secs: Option<Value>| {
+            let mut a = json!({"group": "g", "reason": "r"});
+            if let Some(v) = secs {
+                a["forSecs"] = v;
+            }
+            (t.write)(&a)
+        };
+        let secs = |r: Result<Write, String>| {
+            r.ok()
+                .and_then(|w| w.body)
+                .map(|b| b["forSecs"].clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(secs(ask(None)), 60, "{name}: left out");
+        assert_eq!(secs(ask(Some(Value::Null))), 60, "{name}: null");
+        assert_eq!(secs(ask(Some(json!(30)))), 30, "{name}: 30");
+        assert_eq!(secs(ask(Some(json!(300)))), 300, "{name}: 300");
+        for bad in [
+            json!("30"),
+            json!(30.5),
+            json!(-5),
+            json!(true),
+            json!([30]),
+        ] {
+            let e = ask(Some(bad.clone()))
+                .err()
+                .unwrap_or_else(|| panic!("{name}: {bad} was taken"));
+            assert!(e.contains("forSecs"), "{name}: {bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn ups_014_plan_failover_test_refuses_a_for_secs_that_is_not_a_whole_number() {
+        assert_for_secs_is_a_whole_number("plan_failover_test");
+    }
+
+    #[test]
+    fn clu_014_plan_failover_drill_refuses_a_for_secs_that_is_not_a_whole_number() {
+        assert_for_secs_is_a_whole_number("plan_failover_drill");
     }
 
     // REQ: FLT-004, API-002 (ADR-206) — Check now of a configured list is a tool that changes

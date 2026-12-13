@@ -346,6 +346,23 @@ pub fn tools() -> Vec<Tool> {
                 })
             },
         },
+        // REQ: UPS-014 (ADR-277)
+        Tool {
+            name: "failover_test_status",
+            description: "Read-only. The failover test running on one node and the last five results that node kept in memory (newest first; a restart clears them). A running test has its group, the backups and the regular upstreams, the seconds left, who started it, how many names the backups have answered so far, and the probes that have come back with their verdict. A result has the verdict (passed: every probe passed; partly: some did; failed: none did; no_probes: probes were off or none came back), the probes (the backup, `ok` or the kind of failure: timeout, network, refused, servfail, bad_answer or other, and the milliseconds the node measured), and per upstream the change of its counters while the test ran. The verdict comes from the probes alone: a test the household's traffic did not reach has a verdict too. Start one with plan_failover_test. Needs analytics:read.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "node": {"type": "string", "description": "The node: local (default), or a node's ID, site, or pod name (cluster_status lists them)."}
+            }, "additionalProperties": false})
+            },
+            calls: |a| {
+                let node = s(a, "node").unwrap_or_else(|| "local".to_owned());
+                Ok(vec![(
+                    "failoverTest".into(),
+                    format!("/api/v1/nodes/{}/failover-test", enc(&node)),
+                )])
+            },
+        },
         // REQ: OBS-025 (T13.3)
         Tool {
             name: "identify_device",
@@ -1154,6 +1171,54 @@ pub fn write_tools() -> Vec<WriteTool> {
                     path: format!("/api/v1/nodes/{}/drill", enc(&node)),
                     body: Some(body),
                     summary: format!("Failover drill on {node} for {secs} s: stop answering {who}"),
+                    merge: None,
+                })
+            },
+        },
+        // REQ: UPS-014 (ADR-277)
+        WriteTool {
+            name: "plan_failover_test",
+            description: "Plans a change (nothing changes until apply_plan). A failover test of one upstream group (it needs backup upstreams) on one node: for 15 to 300 seconds (default 60) the group asks its backups first and its regular upstreams only when a backup is slow or fails, so the names that node looks up through the group go to the backups meanwhile (the answers it gives are cached as usual). Unless `probes` is false, the node also sends up to 6 lookups of made-up names under example.com straight to the backups, the first at the start and the rest spread over the time, and judges the answers (NOERROR and NXDOMAIN pass); failover_test_status then says the verdict: passed, partly, failed, or no_probes. With `probesOnly` it sends only those lookups: no group changes its order and no household name moves, so it is also allowed while the node is in maintenance. The preview lists every precondition (the node is not in maintenance, no test runs on it, no regular upstream of the group has an open circuit breaker, a backup has a closed one) and says what will be sent. Nothing is saved to the configuration; the test ends by itself, when the node enters maintenance, or when upstream, group, route or listener settings change anywhere in the cluster. Needs the ops:failover_test permission, which no API token has by default and only an admin's API token can hold.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "node": {"type": "string", "description": "The node to test: local (default), or a node's ID, site, or pod name (cluster_status lists them)."},
+                "group": {"type": "string", "description": "The upstream group (it needs backup upstreams)."},
+                "forSecs": {"type": "integer", "minimum": 15, "maximum": 300, "description": "How long (default 60)."},
+                "probes": {"type": "boolean", "description": "Send the lookups of made-up names straight to the backups and judge them (default true)."},
+                "probesOnly": {"type": "boolean", "description": "Send only those lookups: no group changes its order and no household name moves (default false)."},
+                "reason": reason_schema()
+            }, "required": ["group", "reason"], "additionalProperties": false})
+            },
+            effect: Effect::Plan,
+            destructive: false,
+            write: |a| {
+                let node = s(a, "node").unwrap_or_else(|| "local".to_owned());
+                let group = need(a, "group")?;
+                let reason = need(a, "reason")?;
+                let secs = a.get("forSecs").and_then(Value::as_u64).unwrap_or(60);
+                let mut body = json!({"group": group, "forSecs": secs, "reason": reason});
+                for key in ["probes", "probesOnly"] {
+                    match a.get(key) {
+                        None | Some(Value::Null) => {}
+                        Some(Value::Bool(b)) => body[key] = (*b).into(),
+                        Some(_) => return Err(format!("`{key}`: true or false")),
+                    }
+                }
+                let only = body["probesOnly"] == true;
+                let summary = if only {
+                    format!(
+                        "Failover probes of group {group} on {node}: lookups of made-up names go straight to its backups for up to {secs} s; no household name moves"
+                    )
+                } else {
+                    format!(
+                        "Failover test of group {group} on {node} for {secs} s: the group asks its backups first"
+                    )
+                };
+                Ok(Write {
+                    method: "POST",
+                    path: format!("/api/v1/nodes/{}/failover-test", enc(&node)),
+                    body: Some(body),
+                    summary,
                     merge: None,
                 })
             },
@@ -3662,6 +3727,90 @@ mod tests {
         assert!(
             doc.contains("No backup gets a name while a regular member's breaker is closed"),
             "{doc}"
+        );
+    }
+
+    // REQ: UPS-014, AGT-007 (ADR-277) — the failover test tools: the plan tool needs a group and a
+    // reason, POSTs the test to the node (local by default) with the probes as given (left out when
+    // not given: the node's default), says in its summary what happens (a run of probes only says
+    // that no household name moves), and is not marked destructive; the read tool reads the node's
+    // state.
+    #[test]
+    fn ups_014_failover_test_tools() {
+        let t = write_tools()
+            .into_iter()
+            .find(|t| t.name == "plan_failover_test")
+            .unwrap();
+        assert!(matches!(t.effect, Effect::Plan) && !t.destructive);
+        let w =
+            (t.write)(&json!({"group": "default", "reason": "do the backups answer?"})).unwrap();
+        assert_eq!(
+            (w.method, w.path.as_str()),
+            ("POST", "/api/v1/nodes/local/failover-test")
+        );
+        assert_eq!(
+            w.body,
+            Some(json!({"group": "default", "forSecs": 60, "reason": "do the backups answer?"}))
+        );
+        assert!(
+            w.summary.contains("asks its backups first"),
+            "{}",
+            w.summary
+        );
+        let w = (t.write)(
+            &json!({"node": "pi", "group": "g", "forSecs": 30, "probes": false, "reason": "r"}),
+        )
+        .unwrap();
+        assert_eq!(w.path, "/api/v1/nodes/pi/failover-test");
+        assert_eq!(
+            w.body,
+            Some(json!({"group": "g", "forSecs": 30, "probes": false, "reason": "r"}))
+        );
+        let w = (t.write)(&json!({"group": "g", "probesOnly": true, "reason": "r"})).unwrap();
+        assert_eq!(w.body.as_ref().unwrap()["probesOnly"], true);
+        assert!(
+            w.summary.contains("no household name moves"),
+            "{}",
+            w.summary
+        );
+        assert!(
+            (t.write)(&json!({"reason": "r"})).is_err(),
+            "a group is required"
+        );
+        assert!(
+            (t.write)(&json!({"group": "g"})).is_err(),
+            "a reason is required"
+        );
+        assert!(
+            (t.write)(&json!({"group": "g", "probes": "yes", "reason": "r"})).is_err(),
+            "probes is a boolean"
+        );
+        let schema = (t.input_schema)();
+        assert_eq!(schema["required"], json!(["group", "reason"]));
+        assert_eq!(schema["properties"]["forSecs"]["minimum"], 15);
+        assert_eq!(schema["properties"]["forSecs"]["maximum"], 300);
+        assert_eq!(schema["properties"]["probesOnly"]["type"], "boolean");
+        assert!(
+            t.description.contains("ops:failover_test"),
+            "{}",
+            t.description
+        );
+        let r = tools()
+            .into_iter()
+            .find(|t| t.name == "failover_test_status")
+            .unwrap();
+        assert_eq!(
+            (r.calls)(&json!({})).unwrap()[0].1,
+            "/api/v1/nodes/local/failover-test"
+        );
+        assert_eq!(
+            (r.calls)(&json!({"node": "pi"})).unwrap()[0].1,
+            "/api/v1/nodes/pi/failover-test"
+        );
+        assert!(
+            r.description.contains("failover test"),
+            "{}",
+            r.description
         );
     }
 

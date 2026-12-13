@@ -219,12 +219,36 @@ async fn ups_014_the_failover_test_runs_over_http_from_start_to_end() {
     assert_eq!(v["recent"][0]["id"], id.as_str(), "{v}");
 }
 
-/// REQ: UPS-014 (ADR-277) — starting and ending is the admin's; an operator and a viewer are
-/// refused, a request without credentials is 401, anyone signed in reads the state, and an API
-/// token for agent tools is refused every one of the three until it has a permission of its own
-/// (it has none yet).
+/// An API token for agent tools that holds exactly `scopes`, owned by `owner` (`root` is the admin,
+/// `olga` the operator).
+fn agent_of(n: &Node, owner: &str, scopes: &str) -> super::local_access_tests::Creds {
+    use telltale_api::auth::crypto::{random_id, random_secret, secret_hash};
+    let user = n.auth.state().user_by_name(owner).unwrap().unwrap();
+    let (id, secret) = (random_id(), random_secret());
+    let state = n.auth.state();
+    state
+        .create_token(
+            &id,
+            user.id,
+            "tests",
+            &secret_hash(&secret),
+            "write",
+            None,
+            super::local_access_tests::now(),
+        )
+        .unwrap();
+    state.set_token_agent(&id, scopes, None, None).unwrap();
+    vec![("authorization", format!("Bearer tt_{id}_{secret}"))]
+}
+
+/// REQ: UPS-014, AGT-004 (ADR-277) — starting and ending is the admin's; an operator and a viewer
+/// are refused, a request without credentials is 401, anyone signed in reads the state. An API
+/// token for agent tools needs the permission `ops:failover_test` for the start and the end (and
+/// `analytics:read` for the read): without it all three are 403, with it an API token whose owner is an
+/// admin starts and ends a test, and one whose owner is an operator is refused the start and the
+/// end.
 #[tokio::test]
-async fn ups_014_only_an_admin_starts_or_ends_a_test_and_api_tokens_for_agent_tools_are_refused() {
+async fn ups_014_only_an_admin_starts_or_ends_a_test_and_agent_tools_need_the_permission() {
     let (n, _, _, _) = node();
     for (who, creds) in [("operator", &n.operator), ("viewer", &n.viewer)] {
         let (s, v) = n.send("POST", URI, creds, Some(body(15))).await;
@@ -237,6 +261,7 @@ async fn ups_014_only_an_admin_starts_or_ends_a_test_and_api_tokens_for_agent_to
     let none: super::local_access_tests::Creds = Vec::new();
     let (s, _) = n.send("POST", URI, &none, Some(body(15))).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Without the permission (these API tokens hold other permissions): every one of the three is refused.
     for (who, creds) in [
         ("admin's tool token", &n.admin_agent),
         ("operator's tool token", &n.operator_agent),
@@ -252,6 +277,42 @@ async fn ups_014_only_an_admin_starts_or_ends_a_test_and_api_tokens_for_agent_to
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v["active"].is_null(), "nothing started: {v}");
     assert!(audit(&n).await.is_empty(), "nothing was recorded");
+
+    // With it: an operator's API token still can't start or end, and reads what `analytics:read` reads.
+    let scopes = "ops:failover_test analytics:read";
+    let operators = agent_of(&n, "olga", scopes);
+    let (s, v) = n.send("POST", URI, &operators, Some(body(15))).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "operator's API token with it: {v}"
+    );
+    let (s, v) = n.send("DELETE", URI, &operators, None).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "operator's API token with it: {v}"
+    );
+    let (s, v) = n.send("GET", URI, &operators, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(audit(&n).await.is_empty(), "nothing was recorded");
+
+    // An admin's API token with it starts and ends a test, and both are audited.
+    let admins = agent_of(&n, "root", scopes);
+    let (s, v) = n.send("POST", URI, &admins, Some(body(15))).await;
+    assert_eq!(s, StatusCode::CREATED, "admin's API token with it: {v}");
+    let (s, v) = n.send("DELETE", URI, &admins, None).await;
+    assert_eq!(s, StatusCode::OK, "admin's API token with it: {v}");
+    let actions: Vec<_> = audit(&n)
+        .await
+        .iter()
+        .filter_map(|e| e["action"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        actions.iter().any(|a| a == "failover_test.start")
+            && actions.iter().any(|a| a == "failover_test.end"),
+        "{actions:?}"
+    );
 }
 
 /// REQ: UPS-014, OBS-015 (ADR-277) — a running test is not a health condition and not an upstream

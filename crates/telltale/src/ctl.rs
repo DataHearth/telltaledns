@@ -73,6 +73,11 @@ pub(crate) enum CtlCommand {
     /// report says who switched to another node.
     #[command(subcommand)]
     Drill(DrillCmd),
+    /// REQ: UPS-014 (ADR-277) — the failover test of an upstream group: for a short time it asks
+    /// its backups first, and the node sends a few lookups of made-up names straight to the
+    /// backups and says whether they answered.
+    #[command(subcommand)]
+    FailoverTest(failover_cmd::FailoverTestCmd),
     /// Staged rollouts (CLU-013): the version baking on the canary nodes, the guard, and the
     /// pin; promote or abort.
     #[command(subcommand)]
@@ -968,6 +973,17 @@ pub(crate) async fn run(
                 }
             })),
         ),
+        // REQ: UPS-014 (ADR-277) — each node's block is written as soon as it is known; what is left
+        // to print (the JSON document, or the nodes that failed) is returned.
+        CtlCommand::FailoverTest(cmd) => {
+            return failover_cmd::failover_test(&api, cmd, json_out, &mut |text| {
+                use std::io::Write as _;
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(text.as_bytes());
+                let _ = out.flush();
+            })
+            .await;
+        }
         // REQ: CLU-014
         CtlCommand::Drill(DrillCmd::Start {
             for_secs,
@@ -2186,6 +2202,10 @@ async fn named(
 // REQ: API-014 (ADR-268) — `telltale ctl export-settings` and `import-settings`.
 #[path = "ctl_settings.rs"]
 mod settings;
+
+// REQ: UPS-014 (ADR-277) — `telltale ctl failover-test`.
+#[path = "ctl_failover_test.rs"]
+mod failover_cmd;
 
 #[cfg(test)]
 #[path = "ctl_tests.rs"]

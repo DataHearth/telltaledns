@@ -4186,8 +4186,8 @@ async fn clu_014_drill_requests_over_http() {
 // (a length outside 15 to 300, a reason on two lines, a field the request doesn't have, a blank group
 // are refused with the failover test's own codes and wording: nothing of a drill's), starting and
 // ending are the admin's (an operator and a viewer are 403, no credentials 401), reading is any
-// signed-in user's, an API token for agent tools is refused (it has no permission for it yet), and a
-// valid request reaches the backend (this test backend has no failover tests: 503).
+// signed-in user's, and a valid request reaches the backend (this test backend has no failover
+// tests: 503). What an API token for agent tools needs is the next test's.
 #[tokio::test]
 async fn ups_014_failover_test_requests_over_http() {
     let (app, _) = app();
@@ -4260,28 +4260,80 @@ async fn ups_014_failover_test_requests_over_http() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     let (s, _, v) = send(&app, call("GET", Some(&viewer), None)).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
-    // An API token for agent tools holds no permission for it yet.
-    let token = |scopes: &str| {
-        Request::post("/api/v1/tokens")
-            .header("cookie", &app.cookie)
-            .header("x-csrf-token", &app.csrf)
-            .header("content-type", "application/json")
-            .body(Body::from(format!(
-                r#"{{"name":"ft-{}","kind":"agent","scopes":[{scopes}]}}"#,
-                scopes.len()
-            )))
-            .unwrap()
+}
+
+/// REQ: UPS-014, AGT-004 (ADR-277) — an API token for agent tools starts and ends a failover test
+/// only with the permission `ops:failover_test` (and says why, as an API token for agent tools must
+/// with every change): without it the start and the end are 403; with it, an API token whose owner is an
+/// admin reaches the backend, and one whose owner is an operator does not.
+#[tokio::test]
+async fn ups_014_agent_tools_need_a_permission_of_their_own_to_start_or_end_a_failover_test() {
+    let (app, _) = app();
+    let _ = bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let call = |method: &str, token: &str, body: Option<&str>| {
+        let req = Request::builder()
+            .method(method)
+            .uri("/api/v1/nodes/local/failover-test")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-telltale-reason", "do the backups answer?");
+        match body {
+            Some(b) => req
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_owned()))
+                .unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        }
     };
-    let (s, _, v) = send(
+    let ok = r#"{"group":"default","forSecs":30,"reason":"do the backups answer?"}"#;
+    let agent = agent_token(
         &app,
-        token(r#""ops:drill","ops:maintenance","analytics:read""#),
+        "ft-without",
+        &["ops:drill", "ops:maintenance", "analytics:read"],
     )
     .await;
-    assert_eq!(s, StatusCode::CREATED, "{v}");
-    let agent = v["token"].as_str().unwrap().to_owned();
+    for method in ["POST", "DELETE"] {
+        let (s, _, v) = send(&app, call(method, &agent, Some(ok))).await;
+        assert_eq!(
+            s,
+            StatusCode::FORBIDDEN,
+            "without the permission {method}: {v}"
+        );
+    }
+    let (s, _, v) = send(&app, call("GET", &agent, None)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "the read: {v}");
+    let admins = agent_token(&app, "ft-with", &["ops:failover_test", "analytics:read"]).await;
     for method in ["POST", "DELETE", "GET"] {
-        let (s, _, v) = send(&app, call(method, Some(&agent), Some(ok))).await;
-        assert_eq!(s, StatusCode::FORBIDDEN, "tool token {method}: {v}");
+        let (s, _, v) = send(&app, call(method, &admins, Some(ok))).await;
+        assert_eq!(
+            s,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "an admin's {method}: {v}"
+        );
+    }
+    // An API token whose owner is an operator (an admin when it was made, say) can't use it: an API token
+    // never exceeds its owner's role.
+    let olga = app.auth.state().user_by_name("olga").unwrap().unwrap();
+    let (id, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    app.auth
+        .state()
+        .create_token(
+            &id,
+            olga.id,
+            "tests",
+            &auth::crypto::secret_hash(&secret),
+            "write",
+            None,
+            auth_now(),
+        )
+        .unwrap();
+    app.auth
+        .state()
+        .set_token_agent(&id, "ops:failover_test analytics:read", None, None)
+        .unwrap();
+    let operators = format!("tt_{id}_{secret}");
+    for method in ["POST", "DELETE"] {
+        let (s, _, v) = send(&app, call(method, &operators, Some(ok))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "an operator's {method}: {v}");
     }
 }
 
@@ -8021,4 +8073,87 @@ async fn api_016_a_remove_plan_passes_simulate_to_the_dry_run() {
     );
     let second = seen[1].clone().expect("the automatic one is asked for");
     assert_eq!((second.window, second.auto), (None, true), "{seen:?}");
+}
+
+/// REQ: UPS-014, AGT-007 (ADR-277) — a backend that records the failover tests it was asked to
+/// start and answers the way the real one does: a start says the configuration version it was
+/// checked against, and a dry run starts nothing.
+struct FailoverBackend {
+    inner: Fake,
+    starts: Mutex<Vec<crate::FailoverTestWrite>>,
+}
+
+impl Backend for FailoverBackend {
+    fake_reads!();
+    fn config_version(&self) -> u64 {
+        9
+    }
+    fn failover_test_start(
+        &self,
+        node: &str,
+        w: crate::FailoverTestWrite,
+    ) -> BoxFuture<Result<crate::model::FailoverTestStart, Problem>> {
+        self.starts.lock().unwrap().push(w.clone());
+        let out = crate::model::FailoverTestStart {
+            id: if w.dry_run {
+                String::new()
+            } else {
+                "ft1-aaaaaaaa".into()
+            },
+            node: node.to_owned(),
+            group: w.group,
+            dry_run: w.dry_run,
+            for_secs: w.for_secs,
+            preview: "For 30 seconds the group asks its backups first.".into(),
+            probes: w.probes,
+            probes_only: w.probes_only,
+            ..Default::default()
+        };
+        Box::pin(async move { Ok(out) })
+    }
+}
+
+/// REQ: UPS-014, AGT-001, AGT-007 (ADR-277) — `plan_failover_test` makes a plan: its dry run is the
+/// REST start with `dryRun`, it keeps the configuration version the dry run reports (a plan
+/// without one is refused), and applying it starts the test once, with the reason.
+#[tokio::test]
+async fn ups_014_a_failover_test_plan_is_made_and_applied() {
+    let backend = Arc::new(FailoverBackend {
+        inner: Fake::default(),
+        starts: Mutex::new(Vec::new()),
+    });
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(&app, "tester", &["ops:failover_test", "analytics:read"]).await;
+    let args = serde_json::json!({
+        "node": "local", "group": "default", "forSecs": 30, "probesOnly": true,
+        "reason": "do the backups answer?"
+    });
+    let made = mcp_call(&app, &agent, "plan_failover_test", args.clone()).await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let plan = &made["result"]["structuredContent"];
+    assert_eq!(plan["state"], "ready", "{made}");
+    assert_eq!(plan["preview"]["configVersion"], 9, "{made}");
+    assert_eq!(plan["preview"]["probesOnly"], true, "{made}");
+    let id = plan["planId"].as_str().unwrap().to_owned();
+    let seen = backend.starts.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].dry_run && seen[0].probes_only && seen[0].for_secs == 30);
+    // Agent tools without the permission can't plan one: the dry run is the same route.
+    let bare = agent_token(&app, "bare", &["analytics:read", "ops:drill"]).await;
+    let denied = mcp_call(&app, &bare, "plan_failover_test", args).await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert_eq!(backend.starts.lock().unwrap().len(), 1, "{denied}");
+    // The plan's apply starts it, once.
+    let applied = mcp_call(
+        &app,
+        &agent,
+        "apply_plan",
+        serde_json::json!({ "planId": id }),
+    )
+    .await;
+    assert_eq!(applied["result"]["isError"], false, "{applied}");
+    let seen = backend.starts.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(!seen[1].dry_run && seen[1].probes_only, "{seen:?}");
+    assert_eq!(seen[1].reason, "do the backups answer?", "{seen:?}");
 }

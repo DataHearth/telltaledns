@@ -257,10 +257,18 @@ pub(crate) fn nodes_warning(src: &crate::http::Sources, sets_nodes: bool) -> Opt
 /// plan: they all end in the one planning step): it names them. `None` when the write sets no
 /// `backup`, or no member is on an earlier version, or this node isn't in a cluster.
 pub(crate) fn backup_warning(src: &crate::http::Sources, sets_backup: bool) -> Option<String> {
-    if !sets_backup {
+    key_warning(src, "backup", sets_backup)
+}
+
+/// REQ: UPS-006, CLU-010 (ADR-276) — [`backup_warning`] for another key of the shared configuration
+/// that an earlier version doesn't know: `key` is named in the text. The write of an upstream that
+/// sets `max_backoff_secs` and goes to the other nodes asks it, as the write of a group with a
+/// `backup` does.
+pub(crate) fn key_warning(src: &crate::http::Sources, key: &str, sets_key: bool) -> Option<String> {
+    if !sets_key {
         return None;
     }
-    backup_warning_for(&cluster_members(src)?, crate::build_info::VERSION)
+    key_warning_for(key, &cluster_members(src)?, crate::build_info::VERSION)
 }
 
 /// `(label, version, witness)` of the cluster's members as this node sees them; `None` outside a
@@ -343,10 +351,19 @@ pub(crate) fn nodes_warning_for(members: &[(String, String, bool)], ours: &str) 
 /// [`backup_warning`] for these members (the same ones that refuse `nodes`: the members on an earlier
 /// version than this node's, or whose version can't be compared with it; a witness reads no groups).
 pub(crate) fn backup_warning_for(members: &[(String, String, bool)], ours: &str) -> Option<String> {
+    key_warning_for("backup", members, ours)
+}
+
+/// [`key_warning`] for these members: the text names `key`.
+pub(crate) fn key_warning_for(
+    key: &str,
+    members: &[(String, String, bool)],
+    ours: &str,
+) -> Option<String> {
     let refusing = members_that_refuse_nodes(members, ours);
     (!refusing.is_empty()).then(|| {
         format!(
-            "`backup` isn't known to {}: a node on an earlier version refuses the shared configuration that sets it, keeps serving its last version and takes none of the changes made after it (the Cluster page shows it behind); set it once every node runs this version, and remove it before a node is rolled back",
+            "`{key}` isn't known to {}: a node on an earlier version refuses the shared configuration that sets it, keeps serving its last version and takes none of the changes made after it (the Cluster page shows it behind); set it once every node runs this version, and remove it before a node is rolled back",
             refusing.join(", ")
         )
     })
@@ -651,6 +668,38 @@ networks = ["192.168.1.0/24"]
         assert!(w.contains("before a node is rolled back"), "{w}");
         assert_eq!(backup_warning_for(&members[2..], "0.12.0-edge.4"), None);
         assert_eq!(backup_warning_for(&[], "0.12.0-edge.4"), None);
+    }
+
+    // REQ: UPS-006, CLU-010 (ADR-276) — the same warning names `max_backoff_secs` for an upstream's
+    // write: it says which key, which members, and the way back; a witness, the same version and a
+    // later one aren't named, and no member on an earlier version means nothing to say.
+    #[test]
+    fn clu_010_a_write_that_sets_max_backoff_secs_names_the_members_on_an_earlier_version() {
+        let m = |label: &str, version: &str, witness: bool| {
+            (label.to_owned(), version.to_owned(), witness)
+        };
+        let members = [
+            m("a", "0.11.0", false),
+            m("b (site home2)", "0.12.0-edge.3", false),
+            m("c", "0.12.0-edge.4", false),
+            m("d", "0.8.0", true),
+        ];
+        let w = key_warning_for("max_backoff_secs", &members, "0.12.0-edge.4").unwrap();
+        assert!(w.starts_with("`max_backoff_secs` isn't known to "), "{w}");
+        assert!(w.contains("a (version 0.11.0)"), "{w}");
+        assert!(w.contains("b (site home2) (version 0.12.0-edge.3)"), "{w}");
+        assert!(!w.contains("c ("), "{w}");
+        assert!(!w.contains("d ("), "a witness reads no upstreams: {w}");
+        assert!(w.contains("before a node is rolled back"), "{w}");
+        assert!(!w.contains("`backup`"), "{w}");
+        assert_eq!(
+            key_warning_for("max_backoff_secs", &members[2..], "0.12.0-edge.4"),
+            None
+        );
+        assert_eq!(
+            key_warning_for("max_backoff_secs", &[], "0.12.0-edge.4"),
+            None
+        );
     }
 
     // REQ: FLT-005 (ADR-220) — a write whose group names a site no member announces is warned about,

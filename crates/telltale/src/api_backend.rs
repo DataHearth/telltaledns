@@ -7109,6 +7109,17 @@ fn shares_backup(groups: &[telltale_config::UpstreamGroup], name: &str) -> bool 
         .any(|g| g.name.as_str() == name && !g.backup.is_empty() && !g.node_only)
 }
 
+/// REQ: UPS-006, CLU-010 (ADR-276) — whether the upstream `name` goes to the other nodes with a
+/// `max_backoff_secs` that isn't the default (a node-only upstream stays on this node, so an older
+/// node never reads it; at the default the key isn't written, so an older node reads the same).
+fn shares_max_backoff(upstreams: &[telltale_config::Upstream], name: &str) -> bool {
+    upstreams.iter().any(|u| {
+        u.name.as_str() == name
+            && !u.node_only
+            && u.max_backoff_secs != telltale_config::UPSTREAM_MAX_BACKOFF_SECS_MAX
+    })
+}
+
 /// What a change stores besides its own entry: (kind, name, body).
 type AlsoStored = Vec<(&'static str, String, Option<String>)>;
 
@@ -7844,6 +7855,20 @@ fn plan_override(
         && w.body.is_some()
         && let Some(n) =
             crate::site_scope::backup_warning(src, shares_backup(&merged.upstream_group, &name))
+    {
+        warnings.push(n);
+    }
+    // REQ: UPS-006, CLU-010 (ADR-276) — an upstream that sets `max_backoff_secs` and is shared is
+    // refused by a member on an earlier version the same way (it is worse for a stored upstream
+    // there: see the docs), and warned about at the same step, so the web UI, the API, a plan made
+    // with the agent tools (and its dry run) and a settings file's import all say it.
+    if w.kind == ManagedKind::Upstream
+        && w.body.is_some()
+        && let Some(n) = crate::site_scope::key_warning(
+            src,
+            "max_backoff_secs",
+            shares_max_backoff(&merged.upstream, &name),
+        )
     {
         warnings.push(n);
     }

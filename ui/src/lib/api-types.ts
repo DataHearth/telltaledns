@@ -3349,7 +3349,10 @@ export interface paths {
          *     configuration is checked before anything is stored. On a node whose configuration comes from
          *     Git, the response's `toml` says what to add to the repository to keep the change. Plugin
          *     upstreams (`exec://`, `unix://`, and `args`) are defined in the config file: such a body is
-         *     refused for everyone, an administrator included (422, ADR-180).
+         *     refused for everyone, an administrator included (422, ADR-180). `max_backoff_secs` (10 to 300,
+         *     default 300) is the longest, in seconds, that a benched upstream waits before it is checked
+         *     again; set it only once every node runs a version that has it (the response's warnings name the
+         *     nodes that don't).
          */
         put: operations["put_upstream"];
         post?: never;

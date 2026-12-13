@@ -1233,7 +1233,7 @@ bot_token_file = "/run/secrets/telegram"
 
 /// REQ: OBS-010, UPS-013 (ADR-278) — the two alert kinds for a group that runs on its backup and a
 /// group that is down are accepted with the engine's defaults (`for_secs` 60, no `threshold`),
-/// are written in snake_case (the form a node file, the API and the shared configuration use), and
+/// are written in `snake_case` (the form a node file, the API and the shared configuration use), and
 /// leave the rules that exist unchanged; a kind that doesn't exist is still refused.
 #[test]
 fn obs_010_the_group_alert_kinds_are_accepted_and_round_trip() {

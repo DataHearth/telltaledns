@@ -31,7 +31,7 @@ const MANY = ['backup-one', 'backup-two', 'backup-three', 'backup-four', 'backup
 const GROUPS = ['pair', 'solo', 'fresh', 'edit', 'many'];
 // One sentence says it on the form and under the groups (the languages' coverage leaves room for three new messages: this, the
 // label of the field and of the line of a group's backups, and the chip).
-const HELP_LINE = 'A backup is asked only while every regular member is benched, in the order they were chosen.';
+const HELP_LINE = 'Backups are asked only while every regular member is benched, in the order they were chosen.';
 
 async function signIn(page: Page) {
   await page.goto('/');

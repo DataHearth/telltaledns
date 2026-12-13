@@ -1231,6 +1231,78 @@ bot_token_file = "/run/secrets/telegram"
     }
 }
 
+/// REQ: OBS-010, UPS-013 (ADR-278) — the two alert kinds for a group that runs on its backup and a
+/// group that is down are accepted with the engine's defaults (`for_secs` 60, no `threshold`),
+/// are written in snake_case (the form a node file, the API and the shared configuration use), and
+/// leave the rules that exist unchanged; a kind that doesn't exist is still refused.
+#[test]
+fn obs_010_the_group_alert_kinds_are_accepted_and_round_trip() {
+    let load = |toml: &str| {
+        telltale_config::Loader::new()
+            .toml_str("t.toml", toml)
+            .env(Vec::<(String, String)>::new())
+            .load()
+    };
+    let rules = r#"
+[[alerts.destination]]
+name = "phone"
+type = "ntfy"
+url = "https://ntfy.sh/my-dns"
+[[alerts.rule]]
+name = "backup-in-use"
+when = "group_on_backup"
+for_secs = 120
+to = ["phone"]
+[[alerts.rule]]
+name = "group-down"
+when = "upstream_group_down"
+to = ["phone"]
+[[alerts.rule]]
+name = "upstreams"
+when = "upstream_down"
+to = ["phone"]
+"#;
+    let cfg = load(rules)
+        .unwrap_or_else(|e| panic!("both kinds load: {e:?}"))
+        .config;
+    let r = &cfg.alerts.rule;
+    assert_eq!(r[0].for_secs, 120);
+    assert_eq!(
+        r[1].for_secs, 60,
+        "the engine's default, the same for every kind"
+    );
+    assert_eq!(r[1].threshold, None);
+    assert_eq!(r[2].when, telltale_config::AlertWhen::UpstreamDown);
+
+    // The shared and API form: snake_case, and the rule round-trips through it.
+    let json = serde_json::to_value(r).unwrap();
+    assert_eq!(json[0]["when"], "group_on_backup");
+    assert_eq!(json[1]["when"], "upstream_group_down");
+    assert_eq!(
+        json[2]["when"], "upstream_down",
+        "an existing kind is written as before"
+    );
+    let back: Vec<telltale_config::AlertRule> = serde_json::from_value(json).unwrap();
+    assert_eq!(&back, r);
+
+    // A `threshold` is accepted and ignored, as for `upstream_down`; a kind that doesn't exist is
+    // still refused, naming it.
+    let with_threshold = rules.replace(
+        "when = \"group_on_backup\"",
+        "when = \"group_on_backup\"\nthreshold = 5",
+    );
+    assert!(
+        load(&with_threshold).is_ok(),
+        "{:?}",
+        load(&with_threshold).err()
+    );
+    let err = format!(
+        "{:?}",
+        load(&rules.replace("\"group_on_backup\"", "\"moon_phase\"")).unwrap_err()
+    );
+    assert!(err.contains("moon_phase"), "{err}");
+}
+
 /// REQ: OBS-016 (T11.1) — objectives below 100%, a threshold that is a histogram bucket bound,
 /// a window the rollups hold; `slo_burn` is an alert condition.
 #[test]

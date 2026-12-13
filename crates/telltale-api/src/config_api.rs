@@ -892,8 +892,10 @@ pub(crate) async fn delete_alert_destination(
 ///
 /// The body has the same fields as `[[alerts.rule]]` (the name comes from the path):
 /// `{"when": "upstream_down", "for_secs": 60, "to": ["phone"]}`. `when` is one of
-/// `upstream_down`, `node_down`, `list_failing`, `anomaly`, `servfail_rate`,
-/// `update_available`, `sync_lag`, `new_device`, `disk_full`, `plan_pending`.
+/// `upstream_down`, `group_on_backup`, `upstream_group_down`, `node_down`, `list_failing`,
+/// `list_stale`, `anomaly`, `servfail_rate`, `update_available`, `sync_lag`, `new_device`,
+/// `disk_full`, `plan_pending`, `slo_burn`, `probe_failing`, `cert_expiring`, `maintenance`,
+/// `rollout_failed`, `cluster_pinned`, `chatty_loop`, `drill_report`.
 #[utoipa::path(put, path = "/api/v1/alerts/rules/{name}", tag = "config",
     params(("name" = String, Path, description = "The name."), DryRun),
     request_body = Object,

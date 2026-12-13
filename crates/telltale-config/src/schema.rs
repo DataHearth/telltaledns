@@ -1567,6 +1567,15 @@ const fn default_alert_for() -> u32 {
 pub enum AlertWhen {
     /// An upstream's circuit breaker is open (one alert per upstream).
     UpstreamDown,
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a group's regular upstreams are all benched and one of its
+    /// backups answers (one alert per node and group). A node on an earlier version refuses a
+    /// shared configuration with a rule of this kind.
+    GroupOnBackup,
+    /// REQ: OBS-010, UPS-013 (ADR-278) — nothing in a group answers: its regular upstreams and its
+    /// backups are all benched, or a group without backups has all its upstreams benched (one alert
+    /// per node and group). A node on an earlier version refuses a shared configuration with a
+    /// rule of this kind.
+    UpstreamGroupDown,
     /// A cluster node isn't connected (one alert per node).
     NodeDown,
     /// A list fails to download (one alert per list).

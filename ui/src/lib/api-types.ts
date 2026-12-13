@@ -104,8 +104,10 @@ export interface paths {
          * Add or change an alert rule (OBS-010, T9.6).
          * @description The body has the same fields as `[[alerts.rule]]` (the name comes from the path):
          *     `{"when": "upstream_down", "for_secs": 60, "to": ["phone"]}`. `when` is one of
-         *     `upstream_down`, `node_down`, `list_failing`, `anomaly`, `servfail_rate`,
-         *     `update_available`, `sync_lag`, `new_device`, `disk_full`, `plan_pending`.
+         *     `upstream_down`, `group_on_backup`, `upstream_group_down`, `node_down`, `list_failing`,
+         *     `list_stale`, `anomaly`, `servfail_rate`, `update_available`, `sync_lag`, `new_device`,
+         *     `disk_full`, `plan_pending`, `slo_burn`, `probe_failing`, `cert_expiring`, `maintenance`,
+         *     `rollout_failed`, `cluster_pinned`, `chatty_loop`, `drill_report`.
          */
         put: operations["put_alert_rule"];
         post?: never;

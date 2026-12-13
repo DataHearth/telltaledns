@@ -9839,7 +9839,7 @@
           "auth"
         ],
         "summary": "Create an API token.",
-        "description": "For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`\n`read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.\nThe token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.",
+        "description": "For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`\n`read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.\nWith `kind` `agent` the token holds only the chosen `scopes` (the list is in\n`GET /api/v1/tokens/scopes`; none given means the default) and each needs a role you have.\nThe token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "create_token",
         "requestBody": {
           "content": {
@@ -9864,6 +9864,38 @@
           },
           "403": {
             "description": "Signed in, but not allowed to do this (role, token scope, or agent restriction).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens/scopes": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The permissions an API token with chosen permissions can hold.",
+        "description": "REQ: AGT-004, API-003 (ADR-279) — the list the Settings page draws its checklist from: for each\npermission its `id` (what `scopes` takes in `POST /api/v1/tokens`), `description` (one line of\nEnglish saying everything it shows or does), `needs` (the role its owner needs to give it to\nan API token: `viewer`, `operator` or `admin`; making one with a permission above your role is\nrefused), `default` (whether an API token made without naming permissions holds it) and `group`\n(`read`, `change` or `wide`: a permission is `wide` when it needs the admin role or is never a\ndefault). The order is the server's. `config:write:*` is not listed: it is an input alias for\nevery `config:write:` entry. The same answer for every role. Needs a sign-in; a wall display\nsession and an API token with chosen permissions are refused (API tokens are made by people).\nExample: `GET /api/v1/tokens/scopes`, or `telltale ctl get tokens/scopes`.",
+        "operationId": "token_scopes",
+        "responses": {
+          "200": {
+            "description": "Every permission, in the server's order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenScopes"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not for a wall display session or for an API token with chosen permissions.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14210,7 +14242,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/TokenKind",
-                "description": "`user` (default) or `agent`: an AI agent or automation, limited to `scopes`, rate\nlimited, attributed as `agent:<name>` in the audit log, and switched off with\n`[agents] enabled = false`."
+                "description": "`user` (default): acts with a role, `scope`. Or `agent`: an agent token for an AI agent\nor automation, limited to the chosen `scopes`, rate limited, attributed as `agent:<name>`\nin the audit log, and switched off with `[agents] enabled = false`."
               },
               {
                 "type": "null"
@@ -14246,7 +14278,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Agent tokens: any of `analytics:read`, `querylog:read`, `config:read`,\n`config:write:clients`, `config:write:records`, `config:write:forwards`\n(`config:write:*` for all three), `ops:pause`, `ops:cache`, `ops:anomalies`,\n`cluster:admin`, `cluster:upgrade`, `dhcp:push` (the credential of a DHCP host: it pushes\nthat host's leases and nothing else).\nDefault: `analytics:read` and `config:read` (read-only, no query log). Each needs a\nrole you have."
+            "description": "Agent tokens: the permission ids to hold. `GET /api/v1/tokens/scopes` lists every one with\nwhat it allows, the role it needs, and whether it is in the default; `config:write:*` is\nan alias for every `config:write:` permission in that list. Default: `analytics:read` and\n`config:read` (read-only, no query log). Each needs a role you have."
           }
         }
       },
@@ -23446,6 +23478,15 @@
           "admin"
         ]
       },
+      "ScopeGroup": {
+        "type": "string",
+        "description": "REQ: AGT-004, API-003 (ADR-279) — how the permission picker groups a permission: what only\nreads (`read`), what changes something (`change`), or what has a wide effect (`wide`: it\nneeds the admin role, or it is never a default). Every entry of [`SCOPES`] names one, so a\npermission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.",
+        "enum": [
+          "read",
+          "change",
+          "wide"
+        ]
+      },
       "ServiceInfo": {
         "type": "object",
         "description": "REQ: FLT-012 (T7.9) — a blockable service.",
@@ -24955,6 +24996,56 @@
           "user",
           "agent"
         ]
+      },
+      "TokenScope": {
+        "type": "object",
+        "description": "One permission an API token with chosen permissions can hold (REQ: AGT-004, API-003; ADR-279).",
+        "required": [
+          "id",
+          "description",
+          "needs",
+          "default",
+          "group"
+        ],
+        "properties": {
+          "default": {
+            "type": "boolean",
+            "description": "Whether a token made without naming permissions holds it."
+          },
+          "description": {
+            "type": "string",
+            "description": "What it allows, in one line of English: everything the routes behind it show or do."
+          },
+          "group": {
+            "$ref": "#/components/schemas/ScopeGroup",
+            "description": "`read` only reads, `change` changes something, `wide` has a wide effect (it needs the\nadmin role, or it is never a default)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The id sent in `scopes` when a token is created.",
+            "example": "ops:failover_test"
+          },
+          "needs": {
+            "$ref": "#/components/schemas/Role",
+            "description": "The role its owner needs to give it to a token."
+          }
+        }
+      },
+      "TokenScopes": {
+        "type": "object",
+        "description": "Every permission a token can be made with, in the server's order.",
+        "required": [
+          "scopes"
+        ],
+        "properties": {
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            },
+            "description": "`config:write:*` is not listed: it is an input alias for every `config:write:` entry."
+          }
+        }
       },
       "TopHour": {
         "type": "string",

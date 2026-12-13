@@ -10,49 +10,84 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use axum::http::Method;
+use serde::Serialize;
+use utoipa::ToSchema;
 
 use super::{Principal, Role};
 use crate::problem::{Code, Problem};
 
-/// Every scope an agent token can hold, with what it allows.
-pub const SCOPES: &[(&str, &str)] = &[
+/// REQ: AGT-004, API-003 (ADR-279) — how the permission picker groups a permission: what only
+/// reads (`read`), what changes something (`change`), or what has a wide effect (`wide`: it
+/// needs the admin role, or it is never a default). Every entry of [`SCOPES`] names one, so a
+/// permission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ScopeGroup {
+    Read,
+    Change,
+    Wide,
+}
+
+type G = ScopeGroup;
+
+/// Every permission an agent token can hold (the API calls them `scopes`): its id, what it allows
+/// (one line, in English: the picker shows it as it is, so it says everything the routes behind it
+/// show or do), and its group. `GET /api/v1/tokens/scopes` lists these in this order.
+pub const SCOPES: &[(&str, &str, ScopeGroup)] = &[
     (
         "analytics:read",
-        "statistics, top lists, latency, anomalies, explain, cluster status",
+        "statistics, top lists, heatmaps and flows (also per device, with the names it asks most), latency and service levels, health, cluster status and node versions, the cache's busiest names, anomalies, new domains, explain, a device's identity evidence (the names and domains it looked up), drill and failover test results, change markers",
+        G::Read,
     ),
     (
         "querylog:read",
-        "the query log and live tail (who asked for what)",
+        "the query log and live tail (who asked for what, when, and the answer), analytics over it (vqlog), a device's day timeline, a recent query in each latency bucket, and change simulations that replay logged queries",
+        G::Read,
     ),
     (
         "config:read",
-        "lists, groups, devices, upstreams, local names, forwarded domains",
+        "lists, groups, devices and how they are recognized (addresses, MACs, client IDs), upstreams, local names and zones, forwarded domains, quick rules, alerts and their destinations, the services catalogue, and the settings export (which also needs the operator role)",
+        G::Read,
     ),
     (
         "config:write:clients",
         "create, rename, regroup, and delete devices",
+        G::Change,
     ),
     (
         "config:write:records",
         "add, change, and remove local names",
+        G::Change,
     ),
-    ("config:write:forwards", "send domains to other servers"),
+    (
+        "config:write:forwards",
+        "add, change, and remove forwarded domains (a domain's names go to other servers)",
+        G::Change,
+    ),
     (
         "config:write:rules",
-        "allow or block a domain for some devices or groups (quick rules)",
+        "add, change, and remove quick rules: allow or block a domain for some devices, some groups, or everyone",
+        G::Change,
     ),
     (
         "config:write:upstreams",
-        "add, change, and remove upstreams and upstream groups",
+        "add, change, and remove upstreams and upstream groups, and check an upstream before saving it",
+        G::Change,
     ),
-    ("config:write:lists", "add, change, and remove filter lists"),
+    (
+        "config:write:lists",
+        "add, change, and remove filter lists, and check a list without changing it (Refresh now is not included)",
+        G::Change,
+    ),
     (
         "config:write:alerts",
         "add, change, test, and remove alert destinations and rules",
+        G::Change,
     ),
     (
         "config:write:groups",
-        "add, change, and remove client groups",
+        "add, change, and remove client groups and their schedules",
+        G::Change,
     ),
     // REQ: T8.2, API-002 (ADR-181) — no scope for routers: they hold credentials and say where
     // they're sent, so only an administrator's own sign-in or admin API token writes one (as for
@@ -60,58 +95,79 @@ pub const SCOPES: &[(&str, &str)] = &[
     (
         "config:write:ratelimit",
         "change the per-client rate limit, or go back to the config file's",
+        G::Change,
     ),
     (
         "config:write:anomalies",
-        "mute kinds of device anomaly for devices or groups (they stop counting in the badge and alerts)",
+        "add and remove mutes of kinds of device anomaly for devices or groups (a muted anomaly stops counting in the badge and alerts)",
+        G::Change,
     ),
     (
         "config:write:exclusions",
         "change which names and devices are kept out of the query log and analytics",
+        G::Change,
     ),
     (
         "config:write:simulate",
         "change the change-simulation settings (on/off, bounds, plans simulating by default)",
+        G::Change,
     ),
     // REQ: API-015 (T48.1)
     (
         "config:write:reverse_dns",
         "turn device names from reverse DNS on or off, and choose which networks are looked up",
+        G::Change,
     ),
     // REQ: T8.2, API-010, AGT-004 (ADR-248) — the credential of a DHCP host: one route, nothing else.
     (
         "dhcp:push",
-        "push the leases of a DHCP server on another host (POST /api/v1/dhcp/leases), and nothing else",
+        "push the leases of a DHCP server on another host (POST /api/v1/dhcp/leases), and nothing else; never a default permission",
+        G::Wide,
     ),
-    ("ops:pause", "pause and resume blocking"),
-    ("ops:cache", "flush the cache"),
+    (
+        "ops:pause",
+        "pause blocking for everyone or for one group (at most 60 minutes), and resume it",
+        G::Change,
+    ),
+    (
+        "ops:cache",
+        "flush the cache: one name, a subtree, or everything",
+        G::Change,
+    ),
     (
         "ops:anomalies",
         "acknowledge device anomalies (and take it back)",
+        G::Change,
     ),
     (
         "ops:maintenance",
-        "start and end node maintenance (at most two hours)",
+        "start and end node maintenance (at most two hours): the node reports not ready, so balancers stop sending it queries",
+        G::Change,
     ),
     (
         "ops:annotate",
         "leave notes on the time charts (change markers)",
+        G::Change,
     ),
     (
         "ops:drill",
-        "start and end failover drills (a node stops answering chosen devices for up to five minutes)",
+        "start and end failover drills: a node stops answering the chosen devices or group for up to five minutes, and counts as in maintenance (not ready, alerts muted); never a default permission",
+        G::Wide,
     ),
     (
         "ops:failover_test",
         "start and end a failover test of an upstream group (at most five minutes; admin only; never a default permission)",
+        G::Wide,
     ),
     (
         "cluster:admin",
-        "promote a node to primary; change the staged-rollout settings; promote or abort a rollout; pin and unpin the cluster",
+        "promote a node to primary; remove a node from the cluster; change the staged-rollout settings; promote or abort a rollout; pin and unpin the cluster",
+        G::Wide,
     ),
     (
         "cluster:upgrade",
         "ask native nodes to install a newer TelltaleDNS release or edge build (their update service verifies and installs it, then restarts them)",
+        G::Wide,
     ),
 ];
 
@@ -131,8 +187,8 @@ pub fn oauth_scope(scope: &str) -> bool {
     !NOT_FOR_OAUTH.contains(&scope)
 }
 
-/// The role a scope needs from the token's owner (a token never exceeds its owner).
-fn scope_role(scope: &str) -> Role {
+/// The role a permission needs from the token's owner (a token never exceeds its owner).
+pub(crate) fn scope_role(scope: &str) -> Role {
     // REQ: UPS-014 (ADR-277) — a failover test moves what a group asks first on a node: an admin's.
     if scope == "cluster:admin" || scope == "cluster:upgrade" || scope == "ops:failover_test" {
         Role::Admin
@@ -155,13 +211,13 @@ pub fn parse_scopes(list: &[String]) -> Result<BTreeSet<String>, Problem> {
             out.extend(
                 SCOPES
                     .iter()
-                    .filter(|(n, _)| n.starts_with("config:write:"))
-                    .map(|(n, _)| (*n).to_owned()),
+                    .filter(|(n, ..)| n.starts_with("config:write:"))
+                    .map(|(n, ..)| (*n).to_owned()),
             );
-        } else if SCOPES.iter().any(|(n, _)| *n == s) {
+        } else if SCOPES.iter().any(|(n, ..)| *n == s) {
             out.insert(s.to_owned());
         } else {
-            let known: Vec<&str> = SCOPES.iter().map(|(n, _)| *n).collect();
+            let known: Vec<&str> = SCOPES.iter().map(|(n, ..)| *n).collect();
             return Err(Problem::invalid(format!("unknown scope `{s}`"))
                 .hint(format!("Scopes: {}.", known.join(", "))));
         }
@@ -712,6 +768,8 @@ mod tests {
             (Method::GET, "/api/v1/users"),
             (Method::POST, "/api/v1/tokens"),
             (Method::GET, "/api/v1/tokens"),
+            // REQ: AGT-004, API-003 (ADR-279) — the permission catalogue is for people.
+            (Method::GET, "/api/v1/tokens/scopes"),
             (Method::GET, "/api/v1/backup"),
             // REQ: OPS-011 (ADR-156) — a support package reads logs and state: for people.
             (Method::POST, "/api/v1/system/support-package"),
@@ -804,7 +862,7 @@ mod tests {
             "config:write:* is the write areas, not the push"
         );
         assert!(!oauth_scope("dhcp:push"));
-        assert!(SCOPES.iter().any(|(n, _)| *n == "dhcp:push"));
+        assert!(SCOPES.iter().any(|(n, ..)| *n == "dhcp:push"));
     }
 
     /// REQ: T8.2, API-010, AGT-004 (ADR-248) — each way in is refused: another scope, a switched-off
@@ -1131,7 +1189,7 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("router"))
         );
-        assert!(!SCOPES.iter().any(|(n, _)| n.contains("router")));
+        assert!(!SCOPES.iter().any(|(n, ..)| n.contains("router")));
         // Reading the configuration (routers included, redacted) is `config:read` as before.
         assert_eq!(
             required(&Method::GET, "/api/v1/config/entries"),

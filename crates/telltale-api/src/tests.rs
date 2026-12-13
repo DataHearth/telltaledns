@@ -2071,8 +2071,9 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // /listen-interfaces/default.
     // 124 with API-002's /presets/lists; 125 with OPS-004 (ADR-240)'s /outbound-proxy/default;
     // 126 with API-014 (ADR-268)'s /settings/export; 127 with its /settings/import; 128 with
-    // API-015's /reverse-dns/default; 129 with UPS-014's /nodes/{id}/failover-test.
-    assert_eq!(paths.len(), 129);
+    // API-015's /reverse-dns/default; 129 with UPS-014's /nodes/{id}/failover-test; 130 with
+    // AGT-004's /tokens/scopes (ADR-279).
+    assert_eq!(paths.len(), 130);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -5770,6 +5771,11 @@ fn obs_003_query_row_upstream_is_omitted_when_none_and_roundtrips() {
 #[cfg(test)]
 #[path = "health_overview_tests.rs"]
 mod health_overview_tests;
+
+// REQ: AGT-004, API-003 (ADR-279) — the permission catalogue and what it says, in its own file.
+#[cfg(test)]
+#[path = "token_scopes_tests.rs"]
+mod token_scopes_tests;
 
 fn device(
     name: &str,

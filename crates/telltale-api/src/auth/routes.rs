@@ -758,19 +758,16 @@ pub struct TokenInfo {
 pub struct CreateToken {
     /// What it's for (`grafana`, `homepage-widget`, `claude-assistant`).
     pub name: String,
-    /// `user` (default) or `agent`: an AI agent or automation, limited to `scopes`, rate
-    /// limited, attributed as `agent:<name>` in the audit log, and switched off with
-    /// `[agents] enabled = false`.
+    /// `user` (default): acts with a role, `scope`. Or `agent`: an agent token for an AI agent
+    /// or automation, limited to the chosen `scopes`, rate limited, attributed as `agent:<name>`
+    /// in the audit log, and switched off with `[agents] enabled = false`.
     pub kind: Option<TokenKind>,
     /// User tokens. Default: `read`.
     pub scope: Option<Scope>,
-    /// Agent tokens: any of `analytics:read`, `querylog:read`, `config:read`,
-    /// `config:write:clients`, `config:write:records`, `config:write:forwards`
-    /// (`config:write:*` for all three), `ops:pause`, `ops:cache`, `ops:anomalies`,
-    /// `cluster:admin`, `cluster:upgrade`, `dhcp:push` (the credential of a DHCP host: it pushes
-    /// that host's leases and nothing else).
-    /// Default: `analytics:read` and `config:read` (read-only, no query log). Each needs a
-    /// role you have.
+    /// Agent tokens: the permission ids to hold. `GET /api/v1/tokens/scopes` lists every one with
+    /// what it allows, the role it needs, and whether it is in the default; `config:write:*` is
+    /// an alias for every `config:write:` permission in that list. Default: `analytics:read` and
+    /// `config:read` (read-only, no query log). Each needs a role you have.
     #[serde(default)]
     pub scopes: Vec<String>,
     /// Agent tokens: only this client group's devices and queries.
@@ -796,6 +793,33 @@ pub struct NewToken {
     /// The token, shown only now: send as `Authorization: Bearer <token>`.
     pub token: String,
     pub info: TokenInfo,
+}
+
+/// One permission an API token with chosen permissions can hold (REQ: AGT-004, API-003; ADR-279).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenScope {
+    /// The id sent in `scopes` when a token is created.
+    #[schema(example = "ops:failover_test")]
+    pub id: String,
+    /// What it allows, in one line of English: everything the routes behind it show or do.
+    pub description: String,
+    /// The role its owner needs to give it to a token.
+    #[schema(example = "admin")]
+    pub needs: Role,
+    /// Whether a token made without naming permissions holds it.
+    pub default: bool,
+    /// `read` only reads, `change` changes something, `wide` has a wide effect (it needs the
+    /// admin role, or it is never a default).
+    pub group: super::agent::ScopeGroup,
+}
+
+/// Every permission a token can be made with, in the server's order.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenScopes {
+    /// `config:write:*` is not listed: it is an input alias for every `config:write:` entry.
+    pub scopes: Vec<TokenScope>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -959,6 +983,8 @@ pub fn self_service(auth: AuthState) -> Router {
         .route("/api/v1/auth/totp/enable", post(totp_enable))
         .route("/api/v1/auth/totp/disable", post(totp_disable))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
+        // REQ: AGT-004, API-003 (ADR-279) — beside `{id}`: a static path wins, and ids are random.
+        .route("/api/v1/tokens/scopes", get(token_scopes))
         .route("/api/v1/tokens/{id}", delete(delete_token))
         .with_state(auth)
 }
@@ -1953,10 +1979,42 @@ pub(crate) async fn list_tokens(
     .await
 }
 
+/// The permissions an API token with chosen permissions can hold.
+///
+/// REQ: AGT-004, API-003 (ADR-279) — the list the Settings page draws its checklist from: for each
+/// permission its `id` (what `scopes` takes in `POST /api/v1/tokens`), `description` (one line of
+/// English saying everything it shows or does), `needs` (the role its owner needs to give it to
+/// an API token: `viewer`, `operator` or `admin`; making one with a permission above your role is
+/// refused), `default` (whether an API token made without naming permissions holds it) and `group`
+/// (`read`, `change` or `wide`: a permission is `wide` when it needs the admin role or is never a
+/// default). The order is the server's. `config:write:*` is not listed: it is an input alias for
+/// every `config:write:` entry. The same answer for every role. Needs a sign-in; a wall display
+/// session and an API token with chosen permissions are refused (API tokens are made by people).
+/// Example: `GET /api/v1/tokens/scopes`, or `telltale ctl get tokens/scopes`.
+#[utoipa::path(get, path = "/api/v1/tokens/scopes", tag = "auth",
+    responses((status = 200, body = TokenScopes, description = "Every permission, in the server's order."),
+        (status = 403, body = Problem, description = "Not for a wall display session or for an API token with chosen permissions.")))]
+pub(crate) async fn token_scopes() -> Json<TokenScopes> {
+    Json(TokenScopes {
+        scopes: super::agent::SCOPES
+            .iter()
+            .map(|(id, description, group)| TokenScope {
+                id: (*id).to_owned(),
+                description: (*description).to_owned(),
+                needs: super::agent::scope_role(id),
+                default: super::agent::DEFAULT_SCOPES.contains(id),
+                group: *group,
+            })
+            .collect(),
+    })
+}
+
 /// Create an API token.
 ///
 /// For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`
 /// `read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.
+/// With `kind` `agent` the token holds only the chosen `scopes` (the list is in
+/// `GET /api/v1/tokens/scopes`; none given means the default) and each needs a role you have.
 /// The token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(post, path = "/api/v1/tokens", tag = "auth", request_body = CreateToken,
     responses((status = 201, body = NewToken, description = "Created."), (status = 403, body = Problem, description = "Signed in, but not allowed to do this (role, token scope, or agent restriction).")))]

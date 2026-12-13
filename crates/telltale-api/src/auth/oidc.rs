@@ -759,7 +759,7 @@ impl Oidc {
         // REQ: AGT-008 (ADR-182) — never a scope an OAuth token may not carry.
         let scopes: Vec<&str> = super::agent::SCOPES
             .iter()
-            .map(|(s, _)| *s)
+            .map(|(s, ..)| *s)
             .filter(|s| super::agent::oauth_scope(s))
             .collect();
         Some(serde_json::json!({
@@ -1083,7 +1083,7 @@ impl Auth {
         // carry (`cluster:upgrade`): it is dropped as an unknown one is.
         let known: Vec<String> = asked
             .into_iter()
-            .filter(|s| s == "config:write:*" || super::agent::SCOPES.iter().any(|(k, _)| k == s))
+            .filter(|s| s == "config:write:*" || super::agent::SCOPES.iter().any(|(k, ..)| k == s))
             .filter(|s| super::agent::oauth_scope(s))
             .collect();
         let mut scopes = super::agent::parse_scopes(&known).unwrap_or_default();

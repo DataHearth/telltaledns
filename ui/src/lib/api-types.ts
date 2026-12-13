@@ -3302,9 +3302,40 @@ export interface paths {
          * Create an API token.
          * @description For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`
          *     `read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.
+         *     With `kind` `agent` the token holds only the chosen `scopes` (the list is in
+         *     `GET /api/v1/tokens/scopes`; none given means the default) and each needs a role you have.
          *     The token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         post: operations["create_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tokens/scopes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The permissions an API token with chosen permissions can hold.
+         * @description REQ: AGT-004, API-003 (ADR-279) — the list the Settings page draws its checklist from: for each
+         *     permission its `id` (what `scopes` takes in `POST /api/v1/tokens`), `description` (one line of
+         *     English saying everything it shows or does), `needs` (the role its owner needs to give it to
+         *     an API token: `viewer`, `operator` or `admin`; making one with a permission above your role is
+         *     refused), `default` (whether an API token made without naming permissions holds it) and `group`
+         *     (`read`, `change` or `wide`: a permission is `wide` when it needs the admin role or is never a
+         *     default). The order is the server's. `config:write:*` is not listed: it is an input alias for
+         *     every `config:write:` entry. The same answer for every role. Needs a sign-in; a wall display
+         *     session and an API token with chosen permissions are refused (API tokens are made by people).
+         *     Example: `GET /api/v1/tokens/scopes`, or `telltale ctl get tokens/scopes`.
+         */
+        get: operations["token_scopes"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5078,13 +5109,10 @@ export interface components {
             ratePerMinute?: number | null;
             scope?: components["schemas"]["Scope"] | null;
             /**
-             * @description Agent tokens: any of `analytics:read`, `querylog:read`, `config:read`,
-             *     `config:write:clients`, `config:write:records`, `config:write:forwards`
-             *     (`config:write:*` for all three), `ops:pause`, `ops:cache`, `ops:anomalies`,
-             *     `cluster:admin`, `cluster:upgrade`, `dhcp:push` (the credential of a DHCP host: it pushes
-             *     that host's leases and nothing else).
-             *     Default: `analytics:read` and `config:read` (read-only, no query log). Each needs a
-             *     role you have.
+             * @description Agent tokens: the permission ids to hold. `GET /api/v1/tokens/scopes` lists every one with
+             *     what it allows, the role it needs, and whether it is in the default; `config:write:*` is
+             *     an alias for every `config:write:` permission in that list. Default: `analytics:read` and
+             *     `config:read` (read-only, no query log). Each needs a role you have.
              */
             scopes?: string[];
         };
@@ -9180,6 +9208,14 @@ export interface components {
          * @enum {string}
          */
         Scope: "read" | "write" | "admin";
+        /**
+         * @description REQ: AGT-004, API-003 (ADR-279) — how the permission picker groups a permission: what only
+         *     reads (`read`), what changes something (`change`), or what has a wide effect (`wide`: it
+         *     needs the admin role, or it is never a default). Every entry of [`SCOPES`] names one, so a
+         *     permission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.
+         * @enum {string}
+         */
+        ScopeGroup: "read" | "change" | "wide";
         /** @description REQ: FLT-012 (T7.9) — a blockable service. */
         ServiceInfo: {
             /** @description `social`, `video`, `music`, `gaming`, `messaging`, `dating`, `ai`, ... */
@@ -9869,6 +9905,30 @@ export interface components {
          * @enum {string}
          */
         TokenKind: "user" | "agent";
+        /** @description One permission an API token with chosen permissions can hold (REQ: AGT-004, API-003; ADR-279). */
+        TokenScope: {
+            /** @description Whether a token made without naming permissions holds it. */
+            default: boolean;
+            /** @description What it allows, in one line of English: everything the routes behind it show or do. */
+            description: string;
+            /**
+             * @description `read` only reads, `change` changes something, `wide` has a wide effect (it needs the
+             *     admin role, or it is never a default).
+             */
+            group: components["schemas"]["ScopeGroup"];
+            /**
+             * @description The id sent in `scopes` when a token is created.
+             * @example ops:failover_test
+             */
+            id: string;
+            /** @description The role its owner needs to give it to a token. */
+            needs: components["schemas"]["Role"];
+        };
+        /** @description Every permission a token can be made with, in the server's order. */
+        TokenScopes: {
+            /** @description `config:write:*` is not listed: it is an input alias for every `config:write:` entry. */
+            scopes: components["schemas"]["TokenScope"][];
+        };
         /**
          * @description Which window a top list reads: an hour, or (clients only) the last 60 minutes.
          * @enum {string}
@@ -17594,6 +17654,35 @@ export interface operations {
                 };
             };
             /** @description Signed in, but not allowed to do this (role, token scope, or agent restriction). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    token_scopes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every permission, in the server's order. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenScopes"];
+                };
+            };
+            /** @description Not for a wall display session or for an API token with chosen permissions. */
             403: {
                 headers: {
                     [name: string]: unknown;

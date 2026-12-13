@@ -3135,6 +3135,49 @@ mod tests {
         );
     }
 
+    /// REQ: OBS-010, UPS-013 (ADR-278) — a group of two members on its backup raises
+    /// `group_on_backup` once for the group and `upstream_down` for each member that is down: the
+    /// kinds add to each other, as the monitoring guide says ("a group on its backup also raises
+    /// `upstream_down` for the member that is down"), and `upstream_down` skips none of them.
+    #[test]
+    fn obs_010_a_group_on_its_backup_still_raises_upstream_down_for_each_member_that_is_down() {
+        let b = alone(vec![
+            member("quad9", "open", "default"),
+            member("adguard", "open", "default"),
+            backup("cloudflare", "closed", "default"),
+        ]);
+        let rules = [
+            rule(AlertWhen::GroupOnBackup, 0),
+            rule(AlertWhen::UpstreamDown, 0),
+        ];
+        let o = round(&b, &rules, &Paused::default());
+        assert_eq!(
+            names(&o[0]),
+            ["this node|default"],
+            "once for the group: {o:?}"
+        );
+        assert_eq!(
+            names(&o[1]),
+            ["quad9", "adguard"],
+            "each member that is down: {o:?}"
+        );
+        // Taken through the engine, the group's message and the two members' go out together.
+        let mut e = Engine::default();
+        let n = play(&mut e, 1000, &rules, &b);
+        let sent: Vec<(usize, &str, bool)> = n
+            .iter()
+            .map(|n| (n.rule, n.subject.as_str(), n.firing))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (0, "this node|default", true),
+                (1, "quad9", true),
+                (1, "adguard", true)
+            ]
+        );
+    }
+
     /// REQ: OBS-010, UPS-013 (ADR-278) — a group with a member that still answers raises neither
     /// kind: the benched member is an `upstream_down` and nothing more.
     #[test]
@@ -3494,6 +3537,7 @@ mod tests {
         for secret in ["SECRET", "dns.example", "one.example", "https://", "key="] {
             assert!(!text.contains(secret), "`{secret}` in {text}");
         }
+        assert_eq!(o[2].len(), 2, "both open upstreams are named: {:?}", o[2]);
         assert!(
             o[2].iter()
                 .all(|(_, s)| s.contains("dns.example") || s.contains("one.example")),

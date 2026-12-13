@@ -679,6 +679,44 @@ networks = ["192.168.1.0/24"]
         assert_eq!(backup_warning_for(&[], "0.12.0-edge.4"), None);
     }
 
+    // REQ: OBS-010, CLU-010 (ADR-278) — the warning for a write of a rule of a kind an earlier
+    // version doesn't know names only the members that would refuse it: those on an earlier version
+    // (or one that can't be compared). A member on this version or a later one, and a witness, are
+    // left out; with none to name there is no warning; the text says which kind and how to go back.
+    #[test]
+    fn clu_010_an_alert_kind_warning_names_only_the_members_that_refuse_it() {
+        let m = |label: &str, version: &str, witness: bool| {
+            (label.to_owned(), version.to_owned(), witness)
+        };
+        let members = [
+            m("a", "0.11.0", false),
+            m("b (site home2)", "0.12.0-edge.3", false),
+            m("c", "0.12.0-edge.4", false),
+            m("d", "0.8.0", true),
+            m("e", "0.13.0", false),
+        ];
+        let w = alert_kind_warning_for(&members, "0.12.0-edge.4", "group_on_backup").unwrap();
+        assert!(w.starts_with("`group_on_backup` isn't known to "), "{w}");
+        assert!(w.contains("a (version 0.11.0)"), "{w}");
+        assert!(w.contains("b (site home2) (version 0.12.0-edge.3)"), "{w}");
+        assert!(!w.contains("c ("), "the same version is left out: {w}");
+        assert!(!w.contains("d ("), "a witness takes no alert rules: {w}");
+        assert!(!w.contains("e ("), "a later version is left out: {w}");
+        assert!(
+            w.contains("remove the rule, and let the removal replicate"),
+            "{w}"
+        );
+        // Only the members on this version or later and a witness, then a lone node: nothing to say.
+        assert_eq!(
+            alert_kind_warning_for(&members[2..], "0.12.0-edge.4", "group_on_backup"),
+            None
+        );
+        assert_eq!(
+            alert_kind_warning_for(&[], "0.12.0-edge.4", "upstream_group_down"),
+            None
+        );
+    }
+
     // REQ: FLT-005 (ADR-220) — a write whose group names a site no member announces is warned about,
     // naming the sites; one that names only sites with a member isn't, and nor is one with no
     // selector. A member's site with a space at its end counts as the site without it.

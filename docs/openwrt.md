@@ -389,7 +389,7 @@ This section is for a DHCP server that runs on **another host** than TelltaleDNS
 
 ### The token
 
-Do not put an operator's token on the DHCP host. Make an **agent token** with the `dhcp:push` scope, one for each DHCP host: it can push leases and do nothing else (**Settings → API tokens → for an AI agent**, scope "Push DHCP leases from a DHCP server on another host (nothing else)"; or `POST /api/v1/tokens` from a signed-in session):
+Do not put an operator's token on the DHCP host. Make an **agent token** with the `dhcp:push` permission, one for each DHCP host: it can push leases and do nothing else (**Settings → API tokens → Kind: chosen permissions (an agent token)**, the permission `dhcp:push` ("push the leases of a DHCP server on another host ... and nothing else"); or `POST /api/v1/tokens` from a signed-in session):
 
 ```json
 {"name": "dnsmasq-main", "kind": "agent", "scopes": ["dhcp:push"], "ratePerMinute": 30}

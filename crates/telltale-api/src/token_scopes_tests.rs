@@ -210,6 +210,40 @@ fn agt_004_descriptions_say_what_the_routes_behind_them_show_or_do() {
     }
 }
 
+/// The hand-written table of permissions in the running guide has one row for each permission the
+/// server lists, in the server's order, and the role it needs and its group are the server's (the
+/// rows are read cell by cell, not searched for substrings).
+#[test]
+fn agt_004_the_running_guides_table_lists_every_permission() {
+    let guide = include_str!("../../../docs/running/web-ui-api-and-agents.md");
+    let mut rows = guide
+        .lines()
+        .skip_while(|l| !l.starts_with("| Permission | Needs | Group | Allows |"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'));
+    for (id, _, group) in SCOPES {
+        let row = rows
+            .next()
+            .unwrap_or_else(|| panic!("`{id}` has no row in the guide"));
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        assert_eq!(
+            (cells[1], cells[2], cells[3]),
+            (
+                format!("`{id}`").as_str(),
+                scope_role(id).as_str(),
+                group_word(*group)
+            ),
+            "the guide's row for `{id}`: permission, the role it needs, and its group"
+        );
+        assert!(cells[4].len() > 20, "`{id}` says what it allows");
+    }
+    assert_eq!(
+        rows.next(),
+        None,
+        "a row for something that is not a permission"
+    );
+}
+
 /// The answer is the consts: the same ids in the same order, `needs` from the role each asks of an
 /// owner, `default` from the default set and `group` as classified, and nothing else (the alias is
 /// not listed). The same for a role token and a session.

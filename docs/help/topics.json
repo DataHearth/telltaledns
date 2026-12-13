@@ -401,8 +401,8 @@
       "term": "API tokens",
       "summary": "A secret for Homepage, Grafana, scripts, or AI agents to use the API without your password; revoke it any time.",
       "when": "Connecting another tool to TelltaleDNS.",
-      "example": "A read token for a Homepage widget, valid for a year.",
-      "caution": "Give each tool its own token with the smallest scope; the token is shown once.",
+      "example": "A read API token for a Homepage widget, valid for a year.",
+      "caution": "Give each tool its own API token with only what it needs; an API token is shown once.",
       "docs": "web-ui-api-and-agents#api"
     },
     {
@@ -417,22 +417,22 @@
     },
     {
       "id": "token-scope",
-      "title": "What a token may do",
-      "term": "Token scope",
-      "summary": "read can look, write can also change settings like device names, admin can change nearly everything except accounts; never more than its owner's role.",
-      "when": "Creating a token.",
-      "example": "Dashboards need read; a script that names devices needs write.",
-      "caution": "An admin token can change nearly everything except accounts: keep those rare and short-lived.",
+      "title": "What an API token may do",
+      "term": "API token role",
+      "summary": "A role API token acts as read (can look), write (can also change settings like device names) or admin (can change nearly everything except accounts), never more than its owner's role; with chosen permissions it holds only the ones you tick.",
+      "when": "Making an API token.",
+      "example": "Dashboards need read; a script that names devices needs write; an assistant that may only run the failover test gets chosen permissions.",
+      "caution": "An admin API token can change nearly everything except accounts: keep those rare and short-lived.",
       "docs": "web-ui-api-and-agents#api"
     },
     {
       "id": "agent-tokens",
       "title": "Let an AI assistant help, safely",
       "term": "Agent tokens",
-      "summary": "A token for an AI agent or automation that can do only what you tick, must say why it changes anything, and can be switched off for the whole cluster at once.",
+      "summary": "An API token for an AI assistant or automation that can do only the permissions you tick, must say why it changes anything, and can be switched off for the whole cluster at once.",
       "when": "You want an assistant to answer \"why is the TV slow?\" or tidy up device names, without giving it your account.",
-      "example": "A read-only token for an assistant with statistics and device names; a second token, restricted to the kids group, that can rename those devices.",
-      "caution": "The query log shows who looked up what: tick it only for agents you trust with that. Revoke a token here, or stop all agents with [agents] enabled = false.",
+      "example": "A read-only API token for an assistant with statistics and device names; a second one, restricted to the kids group, that can rename those devices; a third that may only run the failover test.",
+      "caution": "analytics:read shows statistics and top lists, and for each device the names it asks most and the domains it looked up; querylog:read shows the query log: who asked for what, when, and the answer. Revoke an API token here, or switch every agent token off with [agents] enabled = false.",
       "docs": "web-ui-api-and-agents#ai-agents-and-automation"
     },
     {

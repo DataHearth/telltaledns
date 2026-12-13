@@ -3288,8 +3288,8 @@ upgradeHook:
 - **The image.** `--to-self` upgrades the nodes to the version of the image the hook runs. Pin
   `image.tag` to a build (`sha-…`, or a version): with the chart's default tag (`edge`) and
   `IfNotPresent`, a node can run an older cached `:edge` image.
-- **The token.** Make it in Settings → API tokens (for an AI agent) as an admin, with the scopes
-  `analytics:read` and `cluster:upgrade`. `cluster:upgrade` reaches only the update route;
+- **The token.** Make it in Settings → API tokens (**Kind: chosen permissions (an agent token)**) as
+  an admin, with the permissions `analytics:read` and `cluster:upgrade`. `cluster:upgrade` reaches only the update route;
   `analytics:read` reads every analytics route too. The hook reads the cluster on every sync, so a
   token that expires, is revoked, or stops working (`[agents] enabled = false`) fails **every**
   sync from then on, a values-only `helm upgrade` too: make it without an expiry for this narrow

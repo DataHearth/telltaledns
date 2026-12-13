@@ -4262,6 +4262,112 @@ async fn ups_014_failover_test_requests_over_http() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
 }
 
+/// REQ: UPS-014, AGT-004 (ADR-277) — a dry run, an end and the read ask for the same role and
+/// permission as the start they belong to: an operator and a viewer are 403 on a dry run and on an
+/// end, no credentials are 401 (also on the read), the admin reaches the backend; an API token for
+/// agent tools needs `ops:failover_test` for the dry run, `analytics:read` for the read, and an
+/// owner who is an admin; and a change made with agent tools says why (400 without the reason).
+#[tokio::test]
+async fn ups_014_a_dry_run_and_the_read_ask_for_the_same_role_and_permission() {
+    let (app, _) = app();
+    let operator = bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let viewer = bearer_for(&app, "vic", auth::Role::Viewer, "read");
+    let req = |method: &str, token: Option<&str>, query: &str, reason: bool| {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/nodes/local/failover-test{query}"))
+            .header("content-type", "application/json");
+        if let Some(t) = token {
+            b = b.header("authorization", format!("Bearer {t}"));
+        }
+        if reason {
+            b = b.header("x-telltale-reason", "do the backups answer?");
+        }
+        b.body(Body::from(r#"{"group":"default","forSecs":30}"#.to_owned()))
+            .unwrap()
+    };
+    for (who, token) in [
+        ("operator", Some(operator.as_str())),
+        ("viewer", Some(viewer.as_str())),
+        ("nobody", None),
+    ] {
+        let want = if token.is_none() {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        let (s, _, v) = send(&app, req("POST", token, "?dryRun=true", false)).await;
+        assert_eq!(s, want, "dry run POST by {who}: {v}");
+        let (s, _, v) = send(&app, req("DELETE", token, "", false)).await;
+        assert_eq!(s, want, "DELETE by {who}: {v}");
+    }
+    let (s, _, v) = send(&app, req("GET", None, "", false)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "unauthenticated GET: {v}");
+    let (s, _, v) = send(
+        &app,
+        req("POST", Some(app.bearer.as_str()), "?dryRun=true", false),
+    )
+    .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "admin dry run: {v}");
+    // An API token for agent tools: the dry run is the same route and the same permission.
+    let bare = agent_token(&app, "ft-bare", &["ops:drill", "analytics:read"]).await;
+    let (s, _, v) = send(&app, req("POST", Some(bare.as_str()), "?dryRun=true", true)).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "API token without the permission: {v}"
+    );
+    let with = agent_token(&app, "ft-with", &["ops:failover_test", "analytics:read"]).await;
+    let (s, _, v) = send(&app, req("POST", Some(with.as_str()), "?dryRun=true", true)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "API token with it: {v}");
+    // A change made with agent tools says why, a dry run and a start alike.
+    for query in ["?dryRun=true", ""] {
+        let (s, _, v) = send(&app, req("POST", Some(with.as_str()), query, false)).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_parameter")),
+            "API token with it, no reason{query}: {v}"
+        );
+    }
+    let only = agent_token(&app, "ft-only", &["ops:failover_test"]).await;
+    let (s, _, v) = send(&app, req("GET", Some(only.as_str()), "", true)).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "the read needs analytics:read: {v}"
+    );
+    // An operator's API token with the permission is an operator's: the dry run is refused too.
+    let olga = app.auth.state().user_by_name("olga").unwrap().unwrap();
+    let (id, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    app.auth
+        .state()
+        .create_token(
+            &id,
+            olga.id,
+            "tests",
+            &auth::crypto::secret_hash(&secret),
+            "write",
+            None,
+            auth_now(),
+        )
+        .unwrap();
+    app.auth
+        .state()
+        .set_token_agent(&id, "ops:failover_test analytics:read", None, None)
+        .unwrap();
+    let operators = format!("tt_{id}_{secret}");
+    let (s, _, v) = send(
+        &app,
+        req("POST", Some(operators.as_str()), "?dryRun=true", true),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "an operator's API token, dry run: {v}"
+    );
+}
+
 /// REQ: UPS-014, AGT-004 (ADR-277) — an API token for agent tools starts and ends a failover test
 /// only with the permission `ops:failover_test` (and says why, as an API token for agent tools must
 /// with every change): without it the start and the end are 403; with it, an API token whose owner is an

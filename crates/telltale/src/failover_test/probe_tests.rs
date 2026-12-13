@@ -33,6 +33,8 @@ struct Stub {
     addr: SocketAddr,
     asked: Arc<AtomicUsize>,
     names: Arc<Mutex<Vec<String>>>,
+    /// The type, the class and the DO bit of each query, in the order they came.
+    shapes: Arc<Mutex<Vec<(u16, u16, bool)>>>,
 }
 
 impl Stub {
@@ -57,13 +59,19 @@ async fn stub(mode: Mode) -> Stub {
     let addr = sock.local_addr().unwrap();
     let asked = Arc::new(AtomicUsize::new(0));
     let names = Arc::new(Mutex::new(Vec::new()));
-    let (n, log) = (Arc::clone(&asked), Arc::clone(&names));
+    let shapes = Arc::new(Mutex::new(Vec::new()));
+    let (n, log, shape_log) = (Arc::clone(&asked), Arc::clone(&names), Arc::clone(&shapes));
     tokio::spawn(async move {
         let mut buf = [0_u8; 1500];
         while let Ok((len, peer)) = sock.recv_from(&mut buf).await {
             let req = buf[..len].to_vec();
             if let Ok(q) = parse_query(&req) {
                 log.lock().unwrap().push(q.qname.display().to_string());
+                shape_log.lock().unwrap().push((
+                    q.qtype,
+                    q.qclass,
+                    q.edns.as_ref().is_some_and(|e| e.dnssec_ok),
+                ));
             }
             n.fetch_add(1, Ordering::SeqCst);
             let sock = Arc::clone(&sock);
@@ -77,7 +85,12 @@ async fn stub(mode: Mode) -> Stub {
             });
         }
     });
-    Stub { addr, asked, names }
+    Stub {
+        addr,
+        asked,
+        names,
+        shapes,
+    }
 }
 
 fn up(id: u16, name: &str, addr: SocketAddr) -> Arc<Upstream> {
@@ -262,6 +275,9 @@ async fn ups_014_a_probe_asks_the_backup_directly_and_judges_the_answer() {
             panic!("a name under example.com expected, got {name}");
         });
         assert!(label.len() >= 12, "{label}");
+        // A plain lookup: type A (1), class IN (1), the DO bit off.
+        let shapes = r.stubs[i].shapes.lock().unwrap().clone();
+        assert_eq!(shapes, [(1, 1, false)], "{}", row.backup);
     }
     let silent = probe(&r.backups[4], Duration::from_millis(100)).await;
     assert!(

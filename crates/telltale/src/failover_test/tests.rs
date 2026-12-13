@@ -15,6 +15,8 @@ const MS: Duration = Duration::from_millis(1);
 struct Fixture {
     src: Arc<Sources>,
     group: Arc<Group>,
+    /// A second group that has a backup of its own.
+    other: Arc<Group>,
     quad9: Arc<Upstream>,
     cloudflare: Arc<Upstream>,
     /// Where every upstream sends: a datagram that arrives here is a query that was sent.
@@ -34,8 +36,9 @@ fn install(src: &Sources, groups: Vec<Arc<Group>>) {
     );
 }
 
-/// A node with the group `default` (member `quad9`, backup `cloudflare`), the group `plain` (one
-/// member, no backup) and, with `sharing`, the group `kids`, which uses `quad9` too.
+/// A node with the group `default` (member `quad9`, backup `cloudflare`), the group `other` (member
+/// `adguard`, backup `dns4`), the group `plain` (one member, no backup) and, with `sharing`, the
+/// group `kids`, which uses `quad9` too.
 fn fixture(sharing: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -50,8 +53,17 @@ fn fixture(sharing: bool) -> Fixture {
         Group::new("default", vec![Arc::clone(&quad9)], Strategy::Failover)
             .with_backups(vec![Arc::clone(&cloudflare)]),
     );
+    let other = Arc::new(
+        Group::new(
+            "other",
+            vec![upstream(4, "adguard", port)],
+            Strategy::Failover,
+        )
+        .with_backups(vec![upstream(5, "dns4", port)]),
+    );
     let mut groups = vec![
         Arc::clone(&group),
+        Arc::clone(&other),
         Arc::new(Group::new("plain", vec![google], Strategy::Failover)),
     ];
     if sharing {
@@ -66,6 +78,7 @@ fn fixture(sharing: bool) -> Fixture {
     Fixture {
         src,
         group,
+        other,
         quad9,
         cloudflare,
         socket,
@@ -716,6 +729,68 @@ fn ups_014_a_peers_error_text_is_cut_in_the_detail() {
         format!("pi isn't reachable over the cluster channel: {whole}"),
         "a text of 200 characters is kept whole"
     );
+}
+
+/// REQ: UPS-014 (ADR-277) — one test per node: a start on another group that has backups is refused
+/// with `failover_test_active` while one runs, and that group's order is not touched.
+#[tokio::test]
+async fn ups_014_a_second_test_on_another_backup_group_is_refused() {
+    let f = fixture(false);
+    apply(Arc::clone(&f.src), write("default", 60, false), None)
+        .await
+        .unwrap();
+    let e = apply(Arc::clone(&f.src), write("other", 60, false), None)
+        .await
+        .unwrap_err();
+    assert_eq!((e.code, e.status), (Code::FailoverTestActive, 409), "{e:?}");
+    assert!(
+        f.other.failover_test_left(Instant::now()).is_none(),
+        "the second group was held"
+    );
+    assert!(
+        f.group.failover_test_left(Instant::now()).is_some(),
+        "the first one still runs"
+    );
+    assert_eq!(counter(&f.src, "started"), 1);
+    assert_no_query(&f);
+}
+
+/// REQ: UPS-014 (ADR-277) — a read settles a test whose time has run out: with the task that looks
+/// once a second stopped, `status` still shows no running test, the result is kept as `expired`, and
+/// the group asks in its usual order again.
+#[tokio::test]
+async fn ups_014_a_status_read_settles_a_test_whose_time_ran_out() {
+    let f = fixture(false);
+    let start = apply(Arc::clone(&f.src), write("default", 60, false), None)
+        .await
+        .unwrap();
+    {
+        let mut slot = lock(&f.src.failover_tests.running);
+        let r = slot.as_mut().expect("a test runs");
+        r.watch.take().expect("the task that looks").abort();
+        // Its time is up (the group's own deadline is the engine's, and is cleared when it ends).
+        r.deadline = Instant::now();
+    }
+    assert!(running(&f.src).is_some(), "nothing has settled it yet");
+    let state = status(&f.src).await;
+    assert!(state.active.is_none(), "{:?}", state.active);
+    assert_eq!(state.recent.len(), 1);
+    assert_eq!(
+        (
+            state.recent[0].id.as_str(),
+            state.recent[0].ended_by.as_str()
+        ),
+        (start.id.as_str(), "expired")
+    );
+    assert!(running(&f.src).is_none(), "the slot is free");
+    assert!(f.group.failover_test_left(Instant::now()).is_none());
+    assert_eq!(
+        (counter(&f.src, "started"), counter(&f.src, "completed")),
+        (1, 1)
+    );
+    apply(Arc::clone(&f.src), write("default", 15, false), None)
+        .await
+        .expect("a new test can start");
 }
 
 // ---- What a peer's call may carry ----

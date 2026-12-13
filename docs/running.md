@@ -2987,8 +2987,8 @@ path = "telltale/shared.toml"             # the shared settings, in TelltaleDNS'
   set-authority gitops` on the primary, then restart) says the cluster's configuration comes from
   Git.
 - **What it changes:**
-  - only nodes whose own configuration is Git-managed (`[cluster] config_source = "gitops"`,
-    set for the Kubernetes node by its Helm values) may then publish it;
+  - only nodes whose own configuration is Git-managed (`[cluster] config_source = "gitops"`;
+    the Helm chart writes it when `configSource: gitops` is set in its values) may then publish it;
   - configuration changes through the API or UI are refused on every node (409
     `gitops_managed`);
   - another node can only be promoted as an *emergency* primary, which keeps the cluster

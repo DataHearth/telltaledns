@@ -2938,6 +2938,7 @@ mod tests {
             kubernetes_missing_s: None,
             history: None,
             unrouted_without_upstream: false,
+            stored_refused: None,
         };
         crate::health::local_reasons(&l)
             .into_iter()
@@ -3743,6 +3744,11 @@ mod tests {
             "wanted later: a rule of its own",
         ),
         (
+            "stored_settings_not_applied",
+            None,
+            "wanted later: a rule of its own",
+        ),
+        (
             "upstream_down",
             Some(AlertWhen::UpstreamDown),
             "covered, differs: the alert fires for every open breaker of this node's own upstreams, the reason leaves out an upstream a group reason covers, counts half-open and comes from every node",
@@ -3813,7 +3819,7 @@ mod tests {
             "every reason code is in REASON_ALERTS (an alert kind, or the reason it has none)"
         );
         let covered = REASON_ALERTS.iter().filter(|(_, k, _)| k.is_some()).count();
-        assert_eq!((covered, REASON_ALERTS.len() - covered), (14, 9));
+        assert_eq!((covered, REASON_ALERTS.len() - covered), (14, 10));
         for (code, kind, why) in REASON_ALERTS {
             match kind {
                 Some(k) if kind_code(*k) == *code => {}

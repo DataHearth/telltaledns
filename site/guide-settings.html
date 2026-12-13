@@ -72,10 +72,11 @@
         <tbody>
           <tr><td>config file</td><td>Defined in your file. <b>Edit</b> makes an override; <b>Remove</b> hides it.</td></tr>
           <tr><td>added here</td><td>Made in the UI or API. <b>Remove</b> deletes it.</td></tr>
-          <tr><td>overrides the file</td><td>The UI's version replaces the file's entry of the same name. <b>Revert to the file</b> brings the file's back.</td></tr>
-          <tr><td>hidden</td><td>The file's entry is left out. <b>Revert to the file</b> brings it back.</td></tr>
+          <tr><td>overrides the file</td><td>The UI's version replaces the file's entry of the same name. <b>Revert to the file</b> brings the file's back. The row says under the badge: "The config file's entry is not used while this is set here; a change to it in the file has no effect until it is reverted to the file."</td></tr>
+          <tr><td>hidden</td><td>The file's entry is left out. <b>Revert to the file</b> brings it back. The row says under the badge: "The config file's entry is not used while it is hidden."</td></tr>
         </tbody>
       </table></div>
+      <p>The other two badges say nothing more. The sentences are on every editor's rows, for every role. While Health lists that the settings saved from the web UI or API are not applied, the node runs the file's entries, and the badges still show what is saved.</p>
     </div>
 
     <div class="panel" id="style-file"><h3>Config file only</h3>

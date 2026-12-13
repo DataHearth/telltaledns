@@ -206,6 +206,13 @@
   /** REQ: API-012 — an entry's source badge: the words and the class; a source the UI doesn't know
    * as it is (the source comes from the server: read with `Object.hasOwn`). */
   const badgeOf = (source: string): [string, string] => (Object.hasOwn(badge, source) ? [tk(badge[source][0]), badge[source][1]] : [source, '']);
+  /** REQ: OPS-005, API-002 (ADR-280) — what an entry that overrides the file, or hides what the file has, says under its badge: the
+   * file's entry is not used while it is. One plain sentence for each, and none for the other sources ("config file", "added here"). */
+  const unused: Record<string, Msg> = {
+    override: m("The config file's entry is not used while this is set here; a change to it in the file has no effect until it is reverted to the file."),
+    hidden: m("The config file's entry is not used while it is hidden."),
+  };
+  const unusedOf = (source: string): string => (Object.hasOwn(unused, source) ? tk(unused[source]) : '');
 
   function initialValues(): Record<string, unknown> {
     return Object.fromEntries(fields.filter((f) => f.initial !== undefined).map((f) => [f.key, f.initial]));
@@ -365,8 +372,9 @@
               {#each entries as e (e.name)}
                 {@const [label, cls] = badgeOf(e.source)}
                 {@const st = status?.(e)}
+                {@const says = unusedOf(e.source)}
                 <tr data-testid="entry-row">
-                  <td><strong translate="no">{e.name}</strong><span class="badge {cls}">{label}</span>{#if st}<span class="badge {st.cls}" data-testid="entry-status">{st.text}</span>{/if}</td>
+                  <td><strong translate="no">{e.name}</strong><span class="badge {cls}">{label}</span>{#if st}<span class="badge {st.cls}" data-testid="entry-status">{st.text}</span>{/if}{#if says}<p class="entry-note small muted" data-testid="entry-note">{says}</p>{/if}</td>
                   <td class="small muted">{e.definition ? summary(e.definition as Record<string, unknown>) : t('left out of the configuration')}{#if detail && e.definition}{@render detail(e.definition as Record<string, unknown>)}{/if}</td>
                   {#if writable}
                     <td class="actions">
@@ -539,6 +547,10 @@
 <style>
   .caption {
     margin: 10px 0 0;
+  }
+  .entry-note {
+    margin: 4px 0 0;
+    max-width: 36ch;
   }
   .head {
     display: flex;

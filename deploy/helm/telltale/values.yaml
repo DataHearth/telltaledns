@@ -105,6 +105,14 @@ config: |
   [node]
   # workers = 0  # auto: CPU limit or cores
 
+# REQ: OPS-005, OPS-002 (ADR-280) — how the pods say their configuration is managed: `file` or
+# `gitops`, written as `[cluster] config_source` in the chart's own settings file, so every pod says
+# it. With `gitops` (Argo CD or Flux), a change made in the web UI or the API shows the TOML to add
+# to Git, and in a cluster whose configuration authority is `gitops` a node that doesn't say it only
+# coordinates when elected. Empty (the default): nothing is written and the pods say `file`.
+# A `config_source` in `config` wins over this value.
+configSource: ""
+
 # Bind DNS on the node's network directly (port 53): real client IPs and MAC addresses, no
 # NAT, no LoadBalancer needed. Binding 53 on the host needs root with only NET_BIND_SERVICE
 # (all other capabilities dropped). On k3s this is fine (CoreDNS listens on cluster IPs only);

@@ -94,6 +94,9 @@ pub(crate) struct Local<'a> {
     /// REQ: UPS-007, OBS-015 (ADR-273) — its running router has upstream groups, and no upstream
     /// for the queries no route matches ([`lacks_unrouted_upstream`]).
     pub(crate) unrouted_without_upstream: bool,
+    /// REQ: OBS-015 (ADR-280) — the merge of the config files with the settings saved from the web
+    /// UI or API was refused, so the node runs without them (`None`: applied, or nothing saved).
+    pub(crate) stored_refused: Option<&'a crate::managed::Refused>,
 }
 
 /// REQ: UPS-007, OBS-015 (ADR-273) — whether `router` has upstream groups and no upstream for the
@@ -227,6 +230,30 @@ pub(crate) fn local_reasons(l: &Local<'_>) -> Vec<HealthReason> {
             "queries that match no route have no upstream: there is no upstream group `default`, and no route applies to every query".into(),
             "#/upstreams",
         ));
+    }
+    // REQ: OBS-015 (ADR-280) — the merge of the config files with the settings saved from the web UI
+    // or API was refused, so the running configuration is made without them. Degraded: DNS answers
+    // from the files. It names the key path of the first error (never a value or an address), once.
+    if let Some(refused) = l.stored_refused {
+        let not_applied = |summary: String| {
+            reason(
+                DEGRADED,
+                "stored_settings_not_applied",
+                summary,
+                "#/settings?tab=system",
+            )
+        };
+        out.push(match &refused.path {
+            Some(path) => with(
+                not_applied(format!(
+                    "settings saved from the web UI or API are not applied: the merge with the config files was refused at {path}, so this node runs without them"
+                )),
+                [("path", path.as_str().into())],
+            ),
+            None => not_applied(
+                "settings saved from the web UI or API are not applied: the merge with the config files was refused, so this node runs without them".into(),
+            ),
+        });
     }
     probe_reasons(l, &mut out);
     let sum =
@@ -755,7 +782,59 @@ mod tests {
             kubernetes_missing_s: None,
             history: None,
             unrouted_without_upstream: false,
+            stored_refused: None,
         }
+    }
+
+    // REQ: OBS-015 (ADR-280) — a node that runs without the settings saved from the web UI or API
+    // (the merge was refused) says so in its own reasons: degraded, never severe, once, with the key
+    // path of the first error and nothing else; a node with no refusal says nothing, and the rest of
+    // its reasons are unchanged.
+    #[test]
+    fn obs_015_stored_settings_not_applied_is_a_degraded_node_reason() {
+        use crate::managed::Refused;
+        let ups = [up("quad9", &["default"], "closed")];
+        let mut l = local(&ups, &[]);
+        assert_eq!(local_reasons(&l), vec![]);
+        let with_path = Refused {
+            path: Some("client[1].groups[0]".into()),
+        };
+        l.stored_refused = Some(&with_path);
+        let r = local_reasons(&l);
+        let h = summarize(r.clone(), vec![], String::new());
+        assert_eq!(codes(&h), vec![("degraded", "stored_settings_not_applied")]);
+        assert_eq!(h.level, "degraded");
+        assert_eq!(r[0].link.as_deref(), Some("#/settings?tab=system"));
+        assert_eq!(
+            r[0].params.get("path"),
+            Some(&telltale_api::health_overview::CodedParam::from(
+                "client[1].groups[0]"
+            ))
+        );
+        assert_eq!(r[0].params.len(), 1, "the path and nothing else");
+        // The sentence says what is true and names the path; it says nothing of a value.
+        assert!(r[0].summary.contains("not applied"), "{}", r[0].summary);
+        assert!(
+            r[0].summary.contains("client[1].groups[0]"),
+            "{}",
+            r[0].summary
+        );
+        // No path to name: the reason has no parameter, and says the same without it.
+        let none = Refused { path: None };
+        l.stored_refused = Some(&none);
+        let r = local_reasons(&l);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].params.is_empty());
+        assert!(r[0].summary.contains("not applied"), "{}", r[0].summary);
+        // A node that isn't serving says that too, severe, and this one beside it.
+        l.serving = false;
+        let both = summarize(local_reasons(&l), vec![], String::new());
+        assert_eq!(both.level, "severe");
+        assert!(
+            both.reasons
+                .iter()
+                .any(|r| r.code == "stored_settings_not_applied")
+        );
     }
 
     // REQ: OBS-040, OBS-015 (ADR-225) — a node whose history store fails says so in its own
@@ -819,6 +898,9 @@ mod tests {
             probe("https://127.0.0.1:443/dns-query", true, 0, Some(-2)),
         ];
         let recent = [minute(100, 3, 30)];
+        let refused = crate::managed::Refused {
+            path: Some("client[1].groups[0]".into()),
+        };
         let mut l = local(&ups, &recent);
         l.lists = Some(&lists);
         l.probes = &probes;
@@ -827,6 +909,8 @@ mod tests {
         l.disk_used_percent = Some(93.46);
         // REQ: UPS-007, OBS-015 (ADR-273) — no upstream for the queries no route matches.
         l.unrouted_without_upstream = true;
+        // REQ: OBS-015 (ADR-280) — the settings saved from the web UI or API aren't applied.
+        l.stored_refused = Some(&refused);
         let mut all = local_reasons(&l);
         // The cluster's own: a node down, one behind, a pin, a stuck rollout.
         let node = |id: &str, connected: bool, lag: u64| ClusterNode {
@@ -905,6 +989,10 @@ mod tests {
                 ],
             ),
             ("no_default_upstream", vec![]),
+            (
+                "stored_settings_not_applied",
+                vec![("path", "client[1].groups[0]".into())],
+            ),
             ("rate_limited", vec![("total", 3_u64.into())]),
             (
                 "servfail_rate",
@@ -1003,7 +1091,7 @@ mod tests {
     }
 
     // REQ: OBS-040, OBS-015, DOC-006 (ADR-225) — the page's author finds every reason's parameters
-    // in one place: `docs/running/web-ui-api-and-agents.md` has a row for each of the 20 codes that
+    // in one place: `docs/running/web-ui-api-and-agents.md` has a row for each of the 24 codes that
     // names each of its parameters (the ones the code really sets, from the fixtures of the other
     // tests).
     #[test]
@@ -1059,7 +1147,7 @@ mod tests {
         let mut codes: Vec<&str> = all.iter().map(|r| r.code.as_str()).collect();
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 23, "every code of OBS-015: {codes:?}");
+        assert_eq!(codes.len(), 24, "every code of OBS-015: {codes:?}");
         for code in codes {
             let row = docs
                 .lines()

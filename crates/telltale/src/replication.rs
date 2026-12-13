@@ -87,20 +87,87 @@ pub(crate) fn effective(file: &Config) -> Config {
 /// publishing the plugin upstreams (and the groups and routes that named them) of the version it
 /// inherited, as an emergency primary does, whether or not it runs them.
 pub(crate) fn effective_and_received(file: &Config) -> (Config, Option<serde_json::Value>) {
-    let (received, foreign) = received(file);
-    withhold(file, received, foreign)
+    let (run, notes) = effective_received_checked(file);
+    (run, notes.received)
+}
+
+/// REQ: OBS-015, UPS-011, CLU-003 (ADR-251, ADR-280) — what a read of the config files says about
+/// the configuration it made, besides the configuration: the shared part of it as the node received
+/// it (see [`Running`](crate::http::Running)), and whether the merge of the files with the settings
+/// saved from the web UI or API was refused. It is one value so that the two go in together:
+/// [`Sources::set_running_checked`], the one function the start-up and every reload put the running
+/// configuration in force with, takes it whole, and the refusal cannot be left out of the call.
+/// `Default`: the files could not be read, so nothing was merged and nothing was refused.
+#[derive(Debug, Default)]
+pub(crate) struct LoadNotes {
+    received: Option<serde_json::Value>,
+    refused: Option<crate::managed::Refused>,
+}
+
+impl LoadNotes {
+    /// The shared part as received, and the refusal, for the function that stores them.
+    pub(crate) fn into_parts(self) -> (Option<serde_json::Value>, Option<crate::managed::Refused>) {
+        (self.received, self.refused)
+    }
+
+    /// Notes with these two parts: what a test says a load found.
+    #[cfg(test)]
+    pub(crate) fn with(
+        received: Option<serde_json::Value>,
+        refused: Option<crate::managed::Refused>,
+    ) -> Self {
+        Self { received, refused }
+    }
+}
+
+/// REQ: OBS-015 (ADR-280) — [`effective_and_received`], and what else the read says
+/// ([`LoadNotes`]): whether the merge of the files with the settings saved from the web UI or API
+/// was refused (the node runs without them, and the health reason `stored_settings_not_applied`
+/// says so). Only the load and the reload of the running node read this: the pin's diff reads
+/// [`unpinned`], which drops it.
+pub(crate) fn effective_received_checked(file: &Config) -> (Config, LoadNotes) {
+    let (received, foreign, refused) = received(file);
+    let (run, shared) = withhold(file, received, foreign);
+    (
+        run,
+        LoadNotes {
+            received: shared,
+            refused,
+        },
+    )
+}
+
+/// REQ: OBS-015, UPS-011, CLU-003 (ADR-251, ADR-280) — what the load at start-up says besides the
+/// configuration it made (the running configuration is the one the first read of the files made):
+/// the same read of `own_files` as a reload makes, so a node that starts with a stored setting the
+/// merge refuses says so from the start. `files_unread` (they could not be read, and the running
+/// configuration stands in for them): nothing was merged, so nothing is said. It reads the stored
+/// settings a second time; the first read made the configuration.
+pub(crate) fn notes_at_start(own_files: &Config, files_unread: bool) -> LoadNotes {
+    if files_unread {
+        return LoadNotes::default();
+    }
+    effective_received_checked(own_files).1
 }
 
 /// REQ: CLU-013 — the configuration as received, before [`withhold`], and whether it is built on
-/// another node's version (`true`: [`withhold`] holds it to the key). A pinned primary serves the
-/// pinned version, whatever its own source says.
-fn received(file: &Config) -> (Config, bool) {
+/// another node's version (`true`: [`withhold`] holds it to the key), and whether the stored
+/// settings were refused. That is `Some` only where the stored settings are merged (see
+/// [`unpinned_origin`]): a pinned primary whose pinned version merges applies none, so it is
+/// `None` there. A pinned primary serves the pinned version, whatever its own source says.
+fn received(file: &Config) -> (Config, bool, Option<crate::managed::Refused>) {
     if let Some(id) = identity(file)
         && matches!(id.meta.role, Some(node::Role::Primary))
         && let Some(pm) = rollout::pinned_manifest(&node::dir_of(data_dir(file)))
     {
         match merged(file, &pm) {
-            Ok(c) => return (crate::managed::apply_local_only(&c), !shared_is_own(file)),
+            Ok(c) => {
+                return (
+                    crate::managed::apply_local_only(&c),
+                    !shared_is_own(file),
+                    None,
+                );
+            }
             Err(e) => {
                 error!("the pinned cluster version doesn't merge with this node's settings: {e}");
             }
@@ -153,9 +220,18 @@ pub(crate) fn unpinned(file: &Config) -> Config {
 /// from another node (`true`) or on this node's own files, entries and Git source (`false`): the
 /// plugin upstreams of the first are held to the key. A Git primary that has not fetched yet builds
 /// on the last version the cluster published, which is another node's.
-fn unpinned_origin(file: &Config) -> (Config, bool) {
+///
+/// REQ: OBS-015 (ADR-280) — and `Some` when the one merge of the stored settings it makes was
+/// refused. [`unpinned`] drops that: a read of the pin's diff never says anything about the node.
+/// The stored settings are merged by a node outside a cluster, a primary on its own files (a first
+/// primary, or one whose configuration authority is `gitops`), a promoted primary that carries on,
+/// a replica that has applied no cluster version yet, and a node whose cluster version does not
+/// merge with its own settings (it goes on with its own files). They are not merged by a replica
+/// that applies a cluster version, nor by a primary with a Git source: those return `None`.
+fn unpinned_origin(file: &Config) -> (Config, bool, Option<crate::managed::Refused>) {
     let Some(id) = identity(file) else {
-        return (crate::managed::effective(file), false);
+        let (c, refused) = crate::managed::effective_checked(file, false);
+        return (c, false, refused);
     };
     let base = last_applied(file);
     // REQ: CLU-003 (ADR-049) — a primary with a Git source uses the commit in use, else
@@ -165,7 +241,7 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
             // REQ: UPS-011 (ADR-251) — the Git source is this primary's own: its plugin upstreams
             // run here as the files' do (ADR-180); other nodes run them only when they allow them.
             match telltale_config::shared::with_shared(file, &shared) {
-                Ok(c) => return (crate::managed::apply_local_only(&c), false),
+                Ok(c) => return (crate::managed::apply_local_only(&c), false, None),
                 Err(e) => {
                     error!("the Git commit in use doesn't merge with this node's settings: {e:?}");
                 }
@@ -174,9 +250,9 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
         if let Some(m) = &base
             && let Ok(c) = merged(file, m)
         {
-            return (crate::managed::apply_local_only(&c), true);
+            return (crate::managed::apply_local_only(&c), true, None);
         }
-        return (crate::managed::apply_local_only(file), false);
+        return (crate::managed::apply_local_only(file), false, None);
     }
     let gitops_source = id.meta.config_authority == "gitops" && gitops_capable(file);
     let m = match id.meta.role {
@@ -185,7 +261,8 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
         _ => base.map(|m| (m, false)),
     };
     let Some((m, with_managed)) = m else {
-        return (crate::managed::effective(file), false);
+        let (c, refused) = crate::managed::effective_checked(file, false);
+        return (c, false, refused);
     };
     if with_managed {
         note_carried_on_once(
@@ -200,14 +277,20 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
         );
     }
     match merged(file, &m) {
-        Ok(c) if with_managed => (crate::managed::effective_with(&c, true), true),
-        Ok(c) => (crate::managed::apply_local_only(&c), true),
+        // A promoted primary carrying on: a refusal leaves it the files and the cluster version it
+        // inherited (`c`), without the stored settings.
+        Ok(c) if with_managed => {
+            let (c, refused) = crate::managed::effective_checked(&c, true);
+            (c, true, refused)
+        }
+        Ok(c) => (crate::managed::apply_local_only(&c), true, None),
         Err(e) => {
             error!(
                 "cluster configuration seq {} unusable ({e}); using this node's own configuration",
                 m.seq
             );
-            (crate::managed::effective(file), false)
+            let (c, refused) = crate::managed::effective_checked(file, false);
+            (c, false, refused)
         }
     }
 }

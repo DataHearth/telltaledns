@@ -6204,7 +6204,9 @@ export interface components {
              * @description Stable: `upstream_down`, `upstream_group_down`, `group_on_backup` (every regular member of
              *     a group is benched and a backup answers: degraded), `no_default_upstream` (no upstream for
              *     the queries no route matches: no group `default` and no route that applies to every query;
-             *     severe),
+             *     severe), `stored_settings_not_applied` (the merge of the config files with the settings saved
+             *     from the web UI or API was refused, so the node runs without them: degraded; its `path`
+             *     parameter is the key path of the first error),
              *     `not_serving`, `node_down`,
              *     `sync_lag`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
              *     `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,

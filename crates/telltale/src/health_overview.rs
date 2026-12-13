@@ -398,6 +398,7 @@ mod tests {
     // `Federated::overview` builds them. Every node together may be under the thresholds while one
     // node is not.
     #[test]
+    #[allow(clippy::too_many_lines)] // one fixture: two nodes through the whole assembly
     fn obs_040_the_tile_and_the_banner_come_from_the_same_data() {
         use telltale_api::health_overview::parts::{self, OverviewPart, SelfReport};
         use telltale_api::health_overview::{Inputs, LabelledPart, assemble};
@@ -449,6 +450,7 @@ mod tests {
                     kubernetes_missing_s: None,
                     history: None,
                     unrouted_without_upstream: false,
+                    stored_refused: None,
                 });
                 reasons.extend(found.iter().cloned().map(|mut r| {
                     r.node = Some((*id).to_owned());

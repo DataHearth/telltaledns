@@ -3287,6 +3287,9 @@ impl Backend for ApiBackend {
                     _ => None,
                 });
         let probes = self.src.probes.results();
+        // REQ: OBS-015 (ADR-280) — the flag the load and the reload of the running node keep; this
+        // read never sets or clears it.
+        let stored_refused = self.src.stored_refused();
         let mut reasons = crate::health::local_reasons(&crate::health::Local {
             // REQ: OPS-010 — a node in maintenance still serves.
             serving: self.src.readiness.serving(),
@@ -3309,6 +3312,7 @@ impl Backend for ApiBackend {
             unrouted_without_upstream: crate::health::lacks_unrouted_upstream(
                 &self.src.pipeline.current().router,
             ),
+            stored_refused: stored_refused.as_deref(),
         });
         // REQ: FLT-005, CLU-002 (ADR-220) — its groups follow another site than `[cluster] site` says.
         reasons.extend(crate::site_scope::reasons(

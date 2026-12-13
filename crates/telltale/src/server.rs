@@ -1919,10 +1919,13 @@ pub(crate) async fn serve(files: Vec<PathBuf>, cfg: Config) -> io::Result<()> {
         crate::replication::managed_base(&own_files).map(Arc::new)
     };
     // REQ: UPS-011, CLU-003 (ADR-251) — what this node holds as received when it runs less of it.
-    let received_shared = if files_unread {
-        None
+    // REQ: OBS-015 (ADR-280) — and whether the merge with the settings saved from the web UI or API
+    // was refused at start-up: the load that made `cfg` says so, as every reload after it does.
+    let (received_shared, stored_refused) = if files_unread {
+        (None, None)
     } else {
-        crate::replication::effective_and_received(&own_files).1
+        let (_, shared, refused) = crate::replication::effective_received_checked(&own_files);
+        (shared, refused)
     };
     let running_config = Arc::new(cfg.clone());
     let sources = Arc::new(http::Sources {
@@ -1952,6 +1955,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, cfg: Config) -> io::Result<()> {
         file_config: ArcSwap::from_pointee(own_files),
         managed_base: ArcSwapOption::new(managed_base),
         files_unread: std::sync::atomic::AtomicBool::new(files_unread),
+        stored_refused: ArcSwapOption::new(stored_refused.map(Arc::new)),
         config_files: files.clone(),
         update: Arc::new(std::sync::Mutex::new(crate::updates::initial(
             cfg.updates.check,
@@ -2402,7 +2406,10 @@ async fn reload(
         error!("reload failed: configuration invalid; still serving the previous configuration");
         return false;
     };
-    let (new, received) = crate::replication::effective_and_received(&file);
+    // REQ: OBS-015 (ADR-280) — `refused`: the merge with the settings saved from the web UI or API
+    // was refused and the node runs without them; it is stored with the configuration below, so a
+    // reload that doesn't refuse clears it, and one that fails before the swap leaves it as it was.
+    let (new, received, refused) = crate::replication::effective_received_checked(&file);
     // Unchanged upstream config keeps the running router: its health state, pooled
     // connections, and bootstrap cache survive the reload (T2.7).
     let same_upstreams = current.upstream == new.upstream
@@ -2499,7 +2506,7 @@ async fn reload(
         .store(false, std::sync::atomic::Ordering::Release);
     // REQ: UPS-011, CLU-003 (ADR-251) — what the node runs and the shared part it received go in
     // as one value, so the publisher never reads one without the other.
-    sources.set_running(Arc::new(new.clone()), received);
+    sources.set_running_checked(Arc::new(new.clone()), received, refused);
     *current = new;
     // REQ: FLT-017 — a `[[kubernetes.map]]` rule or a group change reaches the workload table
     // before the next query, not on the watcher's next tick.

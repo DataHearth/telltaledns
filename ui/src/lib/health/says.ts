@@ -55,6 +55,9 @@ const REASONS: Table = {
       : undefined,
   // REQ: UPS-007, OBS-015, OBS-040 (ADR-273) — no group `default` and no route that applies to every query: the queries no route matches have no upstream.
   no_default_upstream: () => t('No upstream is left for the queries no route matches'),
+  // REQ: OBS-015, OBS-040 (ADR-280) — the settings saved from the web UI or API are not applied: the merge with the config files was refused at the key path.
+  stored_settings_not_applied: (p) =>
+    has(p, 'path') ? t('The settings saved from the web UI or API are not applied: the merge with the config files was refused at {path}, so this node runs without them', { path: s(p.path) }) : undefined,
   upstream_down: (p) => {
     if (!has(p, 'upstream', 'state')) return undefined;
     if (p.state === 'open') return t('Upstream {upstream} is benched: its circuit breaker is open', { upstream: s(p.upstream) });

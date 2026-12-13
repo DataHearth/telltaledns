@@ -1179,23 +1179,72 @@ pub(crate) fn merge_clients(
 }
 
 /// The effective config: `file` plus what the API stored. Opens `state.db` briefly; any
-/// problem falls back to `file`.
+/// problem falls back to `file`. The running node reads it through [`effective_checked`], which
+/// also says whether the merge was refused (ADR-280); the tests read it as a plain configuration.
+#[cfg(test)]
 pub(crate) fn effective(file: &Config) -> Config {
     effective_with(file, false)
 }
 
 /// REQ: API-002, API-010, CLU-003 (ADR-051, ADR-243) — [`effective`] with `override_base` matching
 /// [`merge_with`] (`true` on a promoted primary carrying on from `applied.json`).
+#[cfg(test)]
 pub(crate) fn effective_with(file: &Config, override_base: bool) -> Config {
+    effective_checked(file, override_base).0
+}
+
+/// REQ: OBS-015 (ADR-280) — the merge of the config files with the settings saved from the web UI or
+/// API was refused, so the node runs without those settings. What the health reason
+/// `stored_settings_not_applied` is made of: where the first error is, and nothing else (no value,
+/// no address, no text of the error).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Refused {
+    /// The key path of the first error, when it is a plain one (`client[1].groups[0]`: it starts
+    /// with a letter, so a number or an address is never taken for one), cut at
+    /// [`Refused::PATH_MAX`] characters. `None` when the error names no key path.
+    pub(crate) path: Option<String>,
+}
+
+impl Refused {
+    /// The longest key path the health reason carries, in characters.
+    pub(crate) const PATH_MAX: usize = 100;
+
+    /// What the errors of a refused merge leave to say: the key path before the first `: ` of the
+    /// first error, when every character of it is a letter, digit, `_`, `.`, `-`, `[` or `]` (and
+    /// none the shared text rule refuses, [`crate::routers::pushed::hides_text_shown`]). An error
+    /// that is not a key path (``record `x`: invalid characters``) says no path.
+    pub(crate) fn of(errs: &[String]) -> Self {
+        let path = errs
+            .first()
+            .and_then(|e| e.split_once(": "))
+            .map(|(p, _)| p)
+            .filter(|p| {
+                // A key path starts with a letter: digits and dots alone could be an address.
+                p.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && p.chars().all(|c| {
+                        (c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '[' | ']'))
+                            && !crate::routers::pushed::hides_text_shown(c)
+                    })
+            })
+            .map(|p| p.chars().take(Self::PATH_MAX).collect());
+        Self { path }
+    }
+}
+
+/// REQ: OBS-015 (ADR-280) — [`effective_with`], and whether the merge of the files with the stored
+/// settings was refused (`Some`: the configuration returned is `file` without them; the log says
+/// why, as it always did). A store that isn't there or can't be opened is not a refusal: nothing was
+/// merged.
+pub(crate) fn effective_checked(file: &Config, override_base: bool) -> (Config, Option<Refused>) {
     let path = state_path(file);
     if !path.exists() {
-        return file.clone();
+        return (file.clone(), None);
     }
     let state = match State::open(&path) {
         Ok(s) => s,
         Err(e) => {
             warn!("config made in the UI is unavailable ({e}); using the config files only");
-            return file.clone();
+            return (file.clone(), None);
         }
     };
     let stored = entries(&state);
@@ -1210,14 +1259,14 @@ pub(crate) fn effective_with(file: &Config, override_base: bool) -> Config {
     );
     warn_left_out(file, &left);
     match merge_with(file, &stored, override_base) {
-        Ok(c) => c,
+        Ok(c) => (c, None),
         Err(errs) => {
             crate::server::log_config_errors("config made in the UI/API: ", &errs);
             error!(
                 "{}",
                 fallback_line_with(file, &stored, &errs, override_base)
             );
-            file.clone()
+            (file.clone(), Some(Refused::of(&errs)))
         }
     }
 }
@@ -1663,5 +1712,114 @@ mod tests {
             ..Entries::default()
         };
         assert!(merge(&file, &broken).is_err());
+    }
+
+    // REQ: OBS-015 (ADR-280) — what a refused merge leaves to say is where its first error is, as a
+    // plain key path, and nothing of the error's text or of a value in it.
+    #[test]
+    fn obs_015_a_refused_merge_names_the_key_path_of_its_first_error_and_nothing_else() {
+        let of =
+            |e: &[&str]| Refused::of(&e.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).path;
+        assert_eq!(
+            of(&["client[1].groups[0]: unknown group `leak-marker-77`"]).as_deref(),
+            Some("client[1].groups[0]")
+        );
+        // The first error only.
+        assert_eq!(
+            of(&["upstream[0].url: bad", "list[2].url: worse"]).as_deref(),
+            Some("upstream[0].url")
+        );
+        assert_eq!(
+            of(&["upstream_group[0].backup[0]: x"]).as_deref(),
+            Some("upstream_group[0].backup[0]")
+        );
+        // An error that is no key path says no path: a name between backticks, text with a space, a
+        // value or an address in the place of the path, nothing before the colon, no colon.
+        for e in [
+            "record `a b`: invalid characters",
+            "forward `x.example`: invalid name",
+            "https://user:secret@192.0.2.1/x: no",
+            "192.0.2.7: not a path",
+            ": nothing before the colon",
+            "no colon at all",
+            "",
+        ] {
+            assert_eq!(of(&[e]), None, "{e:?}");
+        }
+        assert_eq!(of(&[]), None, "no error, no path");
+        // The shared text rule and the key path's characters: a control, a direction mark, a
+        // zero-width character, a letter outside ASCII and a slash are not a key path.
+        for bad in [
+            "a\u{0}b",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "a\u{feff}b",
+            "ab\u{e9}",
+            "a/b",
+            "a b",
+            "a\nb",
+        ] {
+            assert_eq!(of(&[&format!("{bad}: x")]), None, "{bad:?}");
+        }
+        // Cut at 100 characters.
+        let long = format!("client[0].{}", "a".repeat(200));
+        let cut = of(&[&format!("{long}: x")]).unwrap();
+        assert_eq!(cut.chars().count(), Refused::PATH_MAX);
+        assert!(long.starts_with(&cut));
+        let exact = "k".repeat(Refused::PATH_MAX);
+        assert_eq!(
+            of(&[&format!("{exact}: x")]).as_deref(),
+            Some(exact.as_str())
+        );
+    }
+
+    // REQ: OBS-015 (ADR-280) — a merge that is accepted is no refusal, and a refused one is, with the
+    // configuration the node goes on with: the files.
+    #[test]
+    fn obs_015_effective_checked_says_when_the_merge_was_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = Config::default();
+        file.node.data_dir = SafeString::new(dir.path().to_str().unwrap()).unwrap();
+        // No store yet: nothing was merged.
+        let (c, refused) = effective_checked(&file, false);
+        assert!(refused.is_none() && c.client.is_empty());
+        let state = State::open(&state_path(&file)).unwrap();
+        // A stored device that is a good one.
+        state
+            .put_managed(
+                CLIENT,
+                "tv",
+                r#"{"name":"tv","match":["192.0.2.7"],"groups":["default"]}"#,
+                None,
+                None,
+                0,
+                "t",
+            )
+            .unwrap();
+        let (c, refused) = effective_checked(&file, false);
+        assert_eq!(refused, None);
+        assert!(c.client.iter().any(|d| d.name.as_str() == "tv"));
+        // The same with a device in a group that does not exist (and the good one gone): refused,
+        // the files stay.
+        state.delete_managed(CLIENT, "tv", None).unwrap();
+        state
+            .put_managed(
+                CLIENT,
+                "bad",
+                r#"{"name":"bad","match":["192.0.2.8"],"groups":["no-such-group"]}"#,
+                None,
+                None,
+                0,
+                "t",
+            )
+            .unwrap();
+        let (c, refused) = effective_checked(&file, false);
+        assert!(c.client.is_empty(), "the files, without the stored devices");
+        assert_eq!(
+            refused.and_then(|r| r.path).as_deref(),
+            Some("client[0].groups[0]")
+        );
+        // `effective_with` is the same configuration, as it was.
+        assert_eq!(effective_with(&file, false).client.len(), 0);
     }
 }

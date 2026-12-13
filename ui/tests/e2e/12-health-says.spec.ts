@@ -23,6 +23,7 @@ const REASONS: [string, Record<string, number | string>, string][] = [
   ['upstream_group_down', { group: 'default', upstreams: 'quad-one, fast-two' }, 'No upstream of group default answers (quad-one, fast-two)'],
   ['group_on_backup', { group: 'default', backups: 'dot-one', upstreams: 'quad-one, fast-two' }, 'Group default is running on its backup (dot-one): every regular member is benched (quad-one, fast-two)'],
   ['no_default_upstream', {}, 'No upstream is left for the queries no route matches'],
+  ['stored_settings_not_applied', { path: 'client[1].groups[0]' }, 'The settings saved from the web UI or API are not applied: the merge with the config files was refused at client[1].groups[0], so this node runs without them'],
   ['upstream_down', { upstream: 'quad-one', state: 'open' }, 'Upstream quad-one is benched: its circuit breaker is open'],
   ['upstream_down', { upstream: 'quad-one', state: 'half_open' }, 'Upstream quad-one is being probed after failures'],
   ['not_serving', { cause: 'not_bound' }, "Its listeners aren't bound, or it is shutting down"],
@@ -286,6 +287,8 @@ test('obs_040 api_012 a code the page does not know, and a sentence without its 
   // A node on an older version sends a reason without `params`.
   expect(say({ code: 'servfail_rate', text: 'from an older node' }, 'status')).toEqual({ text: 'from an older node', en: true });
   expect(say(c('upstream_down', { upstream: 'quad-one' }, 'no state'), 'status')).toEqual({ text: 'no state', en: true });
+  // A refusal whose error names no key path sends no `path`: the server's sentence stands.
+  expect(say(c('stored_settings_not_applied', {}, 'the server words'), 'status')).toEqual({ text: 'the server words', en: true });
   expect(say(c('upstream_down', { upstream: 'quad-one', state: 'a_new_state' }, 'a state it does not know'), 'status')).toEqual({ text: 'a state it does not know', en: true });
   // A summary's event has a text and no code.
   expect(say({ code: null, text: 'a summary sentence' }, 'event')).toEqual({ text: 'a summary sentence', en: true });
@@ -397,6 +400,7 @@ test('obs_040 the table of the running guide is read as it is written (a changed
   expect(rows.get('not_serving')).toEqual(['cause', 'listeners']);
   expect(rows.get('slo_burn')).toEqual(['objective', 'alert']);
   expect(rows.get('history_unavailable')).toEqual(['op', 'failures']);
+  expect(rows.get('stored_settings_not_applied')).toEqual(['path']);
   expect(rows.get('cluster_pinned')).toEqual(['version', 'since', 'by', 'reason']);
 });
 

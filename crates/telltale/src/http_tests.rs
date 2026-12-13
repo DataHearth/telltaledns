@@ -82,6 +82,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         file_config: ArcSwap::from_pointee(telltale_config::Config::default()),
         managed_base: ArcSwapOption::empty(),
         files_unread: std::sync::atomic::AtomicBool::new(false),
+        stored_refused: ArcSwapOption::empty(),
         config_files: Vec::new(),
         update: Arc::new(std::sync::Mutex::new(crate::updates::initial(false))),
         rollups: None,
@@ -205,6 +206,73 @@ async fn ops_010_readyz_reasons_and_metrics() {
             "{\"ready\":false,\"reason\":\"shutting_down\"}\n".into()
         )
     );
+}
+
+/// REQ: OBS-015, OPS-006 (ADR-280) — a node that runs without the settings saved from the web UI or
+/// API says so in its health (degraded, `stored_settings_not_applied`), and stays ready: `/readyz`
+/// answers 200 as it did, for the kubelet's readiness view and its startup view alike, and the
+/// reason goes away with the next load that isn't refused.
+#[tokio::test]
+async fn obs_015_a_node_without_its_stored_settings_stays_ready() {
+    use telltale_api::Backend as _;
+    use tower::ServiceExt as _;
+    let mut src = sources();
+    allow_only(&src, &["127.0.0.0/8"]);
+    src.readiness = Arc::new(crate::readiness::Readiness::new(true));
+    src.readiness.set_bound();
+    src.readiness.set_synced();
+    let src = Arc::new(src);
+    let get = |path: &'static str| {
+        let app = router(Arc::clone(&src));
+        async move {
+            let req = axum::http::Request::builder()
+                .uri(path)
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let r = app.oneshot(req).await.unwrap();
+            let status = r.status().as_u16();
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        }
+    };
+    let api = crate::api_backend::ApiBackend {
+        src: Arc::clone(&src),
+    };
+    let ready = (200, "{\"ready\":true}\n".to_owned());
+    let codes = |api: &crate::api_backend::ApiBackend| -> Vec<String> {
+        api.health().reasons.into_iter().map(|r| r.code).collect()
+    };
+    assert_eq!(get("/readyz").await, ready);
+    assert!(!codes(&api).contains(&"stored_settings_not_applied".to_owned()));
+    // The load or reload refused the stored settings.
+    src.set_running_checked(
+        src.config.load_full(),
+        None,
+        Some(crate::managed::Refused {
+            path: Some("client[1].groups[0]".into()),
+        }),
+    );
+    let h = api.health();
+    let r = h
+        .reasons
+        .iter()
+        .find(|r| r.code == "stored_settings_not_applied")
+        .expect("the reason is there");
+    assert_eq!(r.level, "degraded");
+    assert_eq!(h.level, "degraded", "degraded and no worse: DNS answers");
+    assert_eq!(get("/readyz").await, ready, "still ready");
+    assert_eq!(get("/readyz?startup=1").await.0, 200);
+    assert_eq!(get("/healthz").await.0, 200);
+    // The next one that isn't refused clears it.
+    src.set_running_checked(src.config.load_full(), None, None);
+    assert!(!codes(&api).contains(&"stored_settings_not_applied".to_owned()));
+    assert_eq!(get("/readyz").await, ready);
 }
 
 /// REQ: FLT-017, CLU-009, OPS-006 (ADR-249) — `/readyz` over HTTP is 503 `workloads_pending`

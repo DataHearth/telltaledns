@@ -77,6 +77,11 @@ pub(crate) struct Sources {
     /// the running configuration instead, until a reload reads them: nothing in it counts as this
     /// node's own when alert destinations' credential files are checked.
     pub(crate) files_unread: std::sync::atomic::AtomicBool,
+    /// REQ: OBS-015 (ADR-280) — `Some` while the node runs without the settings saved from the web
+    /// UI or API because the merge of the files with them was refused (the health reason
+    /// `stored_settings_not_applied`). Set and cleared by the load and the reload of the running node
+    /// only ([`Sources::set_running_checked`]): a read of the pin's diff never touches it.
+    pub(crate) stored_refused: ArcSwapOption<crate::managed::Refused>,
     /// The config files' paths, for backups (ADR-063).
     pub(crate) config_files: Vec<std::path::PathBuf>,
     /// Update status from the signed release index (ADR-046).
@@ -147,6 +152,24 @@ impl Sources {
             received_shared: received,
         })));
         self.config.store(config);
+    }
+
+    /// REQ: OBS-015 (ADR-280) — [`Sources::set_running`], and whether the merge of the stored
+    /// settings into it was refused: what a reload that went through says about itself, so the flag
+    /// follows the configuration the node runs (`None`: applied, or nothing to apply).
+    pub(crate) fn set_running_checked(
+        &self,
+        config: Arc<telltale_config::Config>,
+        received: Option<serde_json::Value>,
+        refused: Option<crate::managed::Refused>,
+    ) {
+        self.set_running(config, received);
+        self.stored_refused.store(refused.map(Arc::new));
+    }
+
+    /// REQ: OBS-015 (ADR-280) — the refusal the running configuration was made with, if any.
+    pub(crate) fn stored_refused(&self) -> Option<Arc<crate::managed::Refused>> {
+        self.stored_refused.load_full()
     }
 
     /// REQ: UPS-011, CLU-003 (ADR-251) — the configuration in effect and its shared part as

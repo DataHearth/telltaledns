@@ -51,13 +51,14 @@ fn store_files(src: &Sources, file: Config) {
 
 /// A reload as the main loop runs one (`server::reload`), without listeners and lists: the files
 /// (here, the ones kept), and the configuration in effect for this node's role
-/// (`replication::effective_and_received`), stored as the reload stores them
-/// (`Sources::set_running`).
+/// (`replication::effective_received_checked`), stored as the reload stores them
+/// (`Sources::set_running_checked`: the configuration, what it received, and whether the stored
+/// settings were refused).
 fn reload(src: &Sources) {
     let file = (*src.file_config.load_full()).clone();
-    let (new, received) = crate::replication::effective_and_received(&file);
+    let (new, received, refused) = crate::replication::effective_received_checked(&file);
     store_files(src, file);
-    src.set_running(Arc::new(new), received);
+    src.set_running_checked(Arc::new(new), received, refused);
 }
 
 /// Makes `dir` a primary promoted from replica: a cluster member that was a replica in epoch 1 and
@@ -228,11 +229,28 @@ impl Node {
         Self::build(own, inherited, member, None).0
     }
 
+    /// [`Node::promoted`] with a config file on disk, the one `Sources::config_files` names: what
+    /// the cluster's pin reads to work out its diff (`rollout::surface::pin_diff`). The file only
+    /// says where the node keeps its data.
+    fn promoted_with_file(own: Config, inherited: &Config) -> Self {
+        Self::build_with(own, Some(inherited), true, None, true).0
+    }
+
     fn build(
+        own: Config,
+        inherited: Option<&Config>,
+        member: bool,
+        other_member_on: Option<&str>,
+    ) -> (Self, Option<OlderMember>) {
+        Self::build_with(own, inherited, member, other_member_on, false)
+    }
+
+    fn build_with(
         mut own: Config,
         inherited: Option<&Config>,
         member: bool,
         other_member_on: Option<&str>,
+        with_file: bool,
     ) -> (Self, Option<OlderMember>) {
         let dir = tempfile::tempdir().unwrap();
         own.node.data_dir = telltale_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
@@ -264,6 +282,15 @@ impl Node {
             own.clone()
         };
         let mut s = crate::http::tests::sources_in(dir.path());
+        if with_file {
+            let path = dir.path().join("t.toml");
+            std::fs::write(
+                &path,
+                format!("[node]\ndata_dir = \"{}\"\n", dir.path().display()),
+            )
+            .unwrap();
+            s.config_files = vec![path];
+        }
         let other = clustered.map(|(id, version, addr)| {
             let other = OlderMember::start(id, version, addr);
             s.cluster = Some(Arc::clone(&other.primary));
@@ -4570,4 +4597,232 @@ async fn ups_007_a_default_the_file_keeps_on_one_node_is_edited_as_before() {
         .iter()
         .find(|g| g.name.as_str() == "default");
     assert_eq!(default.map(|g| g.node_only), Some(true));
+}
+
+// ---- OBS-015 (ADR-280): the Health reason `stored_settings_not_applied`
+
+/// A group no node here has: a stored device that names it makes the merge refuse.
+const NO_SUCH_GROUP: &str = "leak-marker-77";
+
+/// An address of no device here.
+const NO_SUCH_ADDRESS: &str = "192.0.2.99";
+
+/// A stored device the merge refuses: it names a group nobody defined, and an address.
+fn refused_device() -> serde_json::Value {
+    json!({ "name": "kids-tv", "match": [NO_SUCH_ADDRESS], "groups": [NO_SUCH_GROUP] })
+}
+
+/// The reasons of the node's Health that say its stored settings are not applied.
+fn not_applied(n: &Node) -> Vec<telltale_api::model::HealthReason> {
+    n.api
+        .health()
+        .reasons
+        .into_iter()
+        .filter(|r| r.code == "stored_settings_not_applied")
+        .collect()
+}
+
+/// Pins the cluster on this primary to the version it last applied (`pinned.json` next to
+/// `applied.json`), as the pin command leaves the node's folder.
+fn pin(n: &Node) {
+    let cluster = telltale_cluster::node::dir_of(&data_dir(n));
+    std::fs::copy(
+        cluster.join("applied.json"),
+        cluster.join(crate::rollout::PINNED),
+    )
+    .unwrap();
+}
+
+fn unpin(n: &Node) {
+    let cluster = telltale_cluster::node::dir_of(&data_dir(n));
+    std::fs::remove_file(cluster.join(crate::rollout::PINNED)).unwrap();
+}
+
+/// REQ: OBS-015 (ADR-280) — a reload whose merge of the stored settings is refused sets the Health
+/// reason `stored_settings_not_applied` (degraded, the key path of the first error), and the node
+/// keeps serving what the config files say: the configuration it runs is the files', the stored
+/// device is not in it, and a device of the files still is.
+#[tokio::test]
+async fn obs_015_a_refused_merge_on_the_live_path_sets_the_reason_and_the_node_serves_its_files() {
+    let n = Node::standalone(config(OWN));
+    assert!(
+        not_applied(&n).is_empty(),
+        "nothing stored, nothing refused"
+    );
+    n.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert!(
+        n.falls_back(),
+        "the merge is refused (the oracle's own merge)"
+    );
+    let found = not_applied(&n);
+    assert_eq!(found.len(), 1, "once: {found:?}");
+    assert_eq!(found[0].level, "degraded");
+    assert_eq!(found[0].link.as_deref(), Some("#/settings?tab=system"));
+    // The files have one device; the stored one would have been the second.
+    assert_eq!(
+        found[0].params.get("path"),
+        Some(&telltale_api::health_overview::CodedParam::from(
+            "client[1].groups[0]"
+        )),
+        "{found:?}"
+    );
+    assert!(!n.has_device("kids-tv"), "the stored device is not applied");
+    assert!(n.has_device("homeassistant"), "the files' device is");
+    assert_eq!(n.api.health().level, "degraded", "degraded and no worse");
+    // The reason is the node's own and says so once, whatever the number of refused entries.
+    n.store(
+        crate::managed::CLIENT,
+        "other",
+        &json!({ "name": "other", "match": ["192.0.2.98"], "groups": [NO_SUCH_GROUP] }),
+    );
+    assert_eq!(not_applied(&n).len(), 1);
+}
+
+/// REQ: OBS-015 (ADR-280) — the next load or reload that is not refused clears the reason: the
+/// stored settings are applied again and the Health page says nothing of it. A reload that is
+/// refused again keeps it.
+#[tokio::test]
+async fn obs_015_the_next_reload_that_is_not_refused_clears_the_reason() {
+    let n = Node::standalone(config(OWN));
+    n.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert_eq!(not_applied(&n).len(), 1);
+    reload(&n.src);
+    assert_eq!(not_applied(&n).len(), 1, "refused again: still there");
+    // The way back, as the log line says it: remove the stored device.
+    n.unstore(crate::managed::CLIENT, "kids-tv");
+    assert!(!n.falls_back());
+    assert!(not_applied(&n).is_empty(), "cleared by the reload");
+    // A good stored device is applied, and nothing is said.
+    n.store(
+        crate::managed::CLIENT,
+        "kids-tv",
+        &device_row("kids-tv", &[NO_SUCH_ADDRESS]),
+    );
+    assert_eq!(not_applied(&n), vec![]);
+    assert!(n.has_device("kids-tv"), "applied now");
+}
+
+/// REQ: OBS-015, CLU-013 (ADR-280) — a read of the pin's diff (`rollout::surface::pin_diff`, which
+/// merges the stored settings onto the files to show what an unpin would publish) neither sets nor
+/// clears the reason: only the load and the reload of the running node do.
+#[tokio::test]
+async fn obs_015_a_read_of_the_pins_diff_neither_sets_nor_clears_the_reason() {
+    // Does not set: nothing refused when the node last loaded, a stored entry the merge refuses
+    // saved since (no reload), and the cluster pinned: the read runs the refused merge.
+    let n = Node::promoted_with_file(config(OWN), &config(INHERITED));
+    assert_eq!(not_applied(&n), vec![]);
+    pin(&n);
+    n.auth
+        .state()
+        .put_managed(
+            crate::managed::CLIENT,
+            "kids-tv",
+            &refused_device().to_string(),
+            None,
+            None,
+            0,
+            "earlier",
+        )
+        .unwrap();
+    assert!(n.falls_back(), "the merge the read makes is refused");
+    assert!(
+        crate::rollout::surface::pin_diff(&n.src).is_some(),
+        "the read ran"
+    );
+    assert!(
+        not_applied(&n).is_empty(),
+        "a read of the diff doesn't say the node runs without its stored settings"
+    );
+    assert!(n.src.stored_refused().is_none());
+
+    // Does not clear: the reason is set (the load before the pin), the store is fixed by hand
+    // (no reload) and the cluster is pinned; the read runs a merge that is not refused.
+    let m = Node::promoted_with_file(config(OWN), &config(INHERITED));
+    m.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert_eq!(not_applied(&m).len(), 1);
+    m.auth
+        .state()
+        .delete_managed(crate::managed::CLIENT, "kids-tv", None)
+        .unwrap();
+    assert!(!m.falls_back());
+    pin(&m);
+    assert!(
+        crate::rollout::surface::pin_diff(&m.src).is_some(),
+        "the read ran"
+    );
+    assert_eq!(
+        not_applied(&m).len(),
+        1,
+        "a read of the diff doesn't clear it"
+    );
+    // The reload does (here unpinned, so that it merges the stored settings and is not refused).
+    unpin(&m);
+    reload(&m.src);
+    assert_eq!(not_applied(&m), vec![]);
+}
+
+/// REQ: OBS-015 (ADR-280) — the reason holds the key path of the first error and nothing else: not
+/// the stored device's name, address or group, not the error's text, and no other parameter.
+#[tokio::test]
+async fn obs_015_the_reason_holds_no_value_and_no_address() {
+    let n = Node::standalone(config(OWN));
+    n.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    let found = not_applied(&n);
+    assert_eq!(found.len(), 1);
+    let said = serde_json::to_string(&found).unwrap();
+    for leak in [NO_SUCH_GROUP, NO_SUCH_ADDRESS, "kids-tv", "unknown group"] {
+        assert!(!said.contains(leak), "`{leak}` in {said}");
+    }
+    assert_eq!(
+        found[0].params.len(),
+        1,
+        "the path and nothing else: {said}"
+    );
+    // An address in a key path of its own is not carried: a stored entry whose error names no
+    // plain key path says no path.
+    let refused = crate::managed::Refused::of(&[format!("{NO_SUCH_ADDRESS}/24 value: no")]);
+    assert_eq!(refused.path, None, "an address is not a key path");
+    let refused = crate::managed::Refused::of(&[format!("record `{NO_SUCH_GROUP}`: bad")]);
+    assert_eq!(refused.path, None, "a name in quotes is not a key path");
+}
+
+/// REQ: OBS-015, CLU-003 (ADR-051, ADR-243, ADR-280) — a primary promoted from replica, carrying on
+/// from the version it last applied, runs that version with the files when the merge of the stored
+/// settings is refused (what it keeps publishing, the shared sections it inherited, stays), and says
+/// so; a reload that is not refused clears it.
+#[tokio::test]
+async fn obs_015_a_promoted_primary_that_carries_on_says_it_runs_without_its_stored_settings() {
+    let n = Node::promoted(config(OWN), &config(INHERITED));
+    assert_eq!(not_applied(&n), vec![]);
+    assert!(n.has_device("tv"), "the inherited version is in use");
+    n.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert!(n.falls_back());
+    let found = not_applied(&n);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].level, "degraded");
+    assert!(!n.has_device("kids-tv"), "the stored device is not applied");
+    assert!(n.has_device("tv"), "the inherited version still is");
+    assert!(n.has_device("homeassistant"), "and the files' device");
+    n.unstore(crate::managed::CLIENT, "kids-tv");
+    assert_eq!(not_applied(&n), vec![]);
+}
+
+/// REQ: OBS-015, CLU-003 (ADR-047, ADR-280) — a replica applies no stored settings (its
+/// configuration is the files' node-only sections and the cluster's shared ones), so nothing is
+/// refused and it says nothing, whatever the store holds; a primary that is not promoted (its own
+/// files and entries) says it as a standalone node does.
+#[tokio::test]
+async fn obs_015_a_replica_applies_no_stored_settings_so_it_refuses_none() {
+    use telltale_cluster::node::Role;
+    let n = Node::promoted(config(OWN), &config(INHERITED));
+    save_role(&n, Role::Replica, 1);
+    n.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert!(
+        not_applied(&n).is_empty(),
+        "a replica doesn't merge what is stored"
+    );
+    assert!(!n.has_device("kids-tv"));
+    let first = Node::first_primary(config(OWN));
+    first.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert_eq!(not_applied(&first).len(), 1, "a primary on its own files");
 }

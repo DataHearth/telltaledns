@@ -87,20 +87,43 @@ pub(crate) fn effective(file: &Config) -> Config {
 /// publishing the plugin upstreams (and the groups and routes that named them) of the version it
 /// inherited, as an emergency primary does, whether or not it runs them.
 pub(crate) fn effective_and_received(file: &Config) -> (Config, Option<serde_json::Value>) {
-    let (received, foreign) = received(file);
-    withhold(file, received, foreign)
+    let (run, received, _) = effective_received_checked(file);
+    (run, received)
+}
+
+/// REQ: OBS-015 (ADR-280) — [`effective_and_received`], and whether the merge of the files with the
+/// settings saved from the web UI or API was refused (`Some`: the node runs without them, and the
+/// health reason `stored_settings_not_applied` says so). Only the load and the reload of the
+/// running node read this: the pin's diff reads [`unpinned`], which drops it.
+pub(crate) fn effective_received_checked(
+    file: &Config,
+) -> (
+    Config,
+    Option<serde_json::Value>,
+    Option<crate::managed::Refused>,
+) {
+    let (received, foreign, refused) = received(file);
+    let (run, shared) = withhold(file, received, foreign);
+    (run, shared, refused)
 }
 
 /// REQ: CLU-013 — the configuration as received, before [`withhold`], and whether it is built on
-/// another node's version (`true`: [`withhold`] holds it to the key). A pinned primary serves the
-/// pinned version, whatever its own source says.
-fn received(file: &Config) -> (Config, bool) {
+/// another node's version (`true`: [`withhold`] holds it to the key), and whether the stored
+/// settings were refused (a pinned primary applies none, so never there). A pinned primary serves
+/// the pinned version, whatever its own source says.
+fn received(file: &Config) -> (Config, bool, Option<crate::managed::Refused>) {
     if let Some(id) = identity(file)
         && matches!(id.meta.role, Some(node::Role::Primary))
         && let Some(pm) = rollout::pinned_manifest(&node::dir_of(data_dir(file)))
     {
         match merged(file, &pm) {
-            Ok(c) => return (crate::managed::apply_local_only(&c), !shared_is_own(file)),
+            Ok(c) => {
+                return (
+                    crate::managed::apply_local_only(&c),
+                    !shared_is_own(file),
+                    None,
+                );
+            }
             Err(e) => {
                 error!("the pinned cluster version doesn't merge with this node's settings: {e}");
             }
@@ -153,9 +176,13 @@ pub(crate) fn unpinned(file: &Config) -> Config {
 /// from another node (`true`) or on this node's own files, entries and Git source (`false`): the
 /// plugin upstreams of the first are held to the key. A Git primary that has not fetched yet builds
 /// on the last version the cluster published, which is another node's.
-fn unpinned_origin(file: &Config) -> (Config, bool) {
+///
+/// REQ: OBS-015 (ADR-280) — and `Some` when the one merge of the stored settings it makes was
+/// refused. [`unpinned`] drops that: a read of the pin's diff never says anything about the node.
+fn unpinned_origin(file: &Config) -> (Config, bool, Option<crate::managed::Refused>) {
     let Some(id) = identity(file) else {
-        return (crate::managed::effective(file), false);
+        let (c, refused) = crate::managed::effective_checked(file, false);
+        return (c, false, refused);
     };
     let base = last_applied(file);
     // REQ: CLU-003 (ADR-049) — a primary with a Git source uses the commit in use, else
@@ -165,7 +192,7 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
             // REQ: UPS-011 (ADR-251) — the Git source is this primary's own: its plugin upstreams
             // run here as the files' do (ADR-180); other nodes run them only when they allow them.
             match telltale_config::shared::with_shared(file, &shared) {
-                Ok(c) => return (crate::managed::apply_local_only(&c), false),
+                Ok(c) => return (crate::managed::apply_local_only(&c), false, None),
                 Err(e) => {
                     error!("the Git commit in use doesn't merge with this node's settings: {e:?}");
                 }
@@ -174,9 +201,9 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
         if let Some(m) = &base
             && let Ok(c) = merged(file, m)
         {
-            return (crate::managed::apply_local_only(&c), true);
+            return (crate::managed::apply_local_only(&c), true, None);
         }
-        return (crate::managed::apply_local_only(file), false);
+        return (crate::managed::apply_local_only(file), false, None);
     }
     let gitops_source = id.meta.config_authority == "gitops" && gitops_capable(file);
     let m = match id.meta.role {
@@ -185,7 +212,8 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
         _ => base.map(|m| (m, false)),
     };
     let Some((m, with_managed)) = m else {
-        return (crate::managed::effective(file), false);
+        let (c, refused) = crate::managed::effective_checked(file, false);
+        return (c, false, refused);
     };
     if with_managed {
         note_carried_on_once(
@@ -200,14 +228,20 @@ fn unpinned_origin(file: &Config) -> (Config, bool) {
         );
     }
     match merged(file, &m) {
-        Ok(c) if with_managed => (crate::managed::effective_with(&c, true), true),
-        Ok(c) => (crate::managed::apply_local_only(&c), true),
+        // A promoted primary carrying on: a refusal leaves it the files and the cluster version it
+        // inherited (`c`), without the stored settings.
+        Ok(c) if with_managed => {
+            let (c, refused) = crate::managed::effective_checked(&c, true);
+            (c, true, refused)
+        }
+        Ok(c) => (crate::managed::apply_local_only(&c), true, None),
         Err(e) => {
             error!(
                 "cluster configuration seq {} unusable ({e}); using this node's own configuration",
                 m.seq
             );
-            (crate::managed::effective(file), false)
+            let (c, refused) = crate::managed::effective_checked(file, false);
+            (c, false, refused)
         }
     }
 }

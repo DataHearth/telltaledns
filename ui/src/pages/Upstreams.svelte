@@ -78,7 +78,7 @@
     // offer leaves out the draft's members; the server checks the rest and the form shows what it says.
     { key: 'backup', label: t('Backup upstreams'), type: 'multi', omitEmpty: true,
       optionsFor: (v) => names.filter((n) => !((v.members as string[] | undefined) ?? []).includes(n)),
-      help: t('Asked in the order you tick them, and only while every regular member is benched.') },
+      help: t('A backup is asked only while every regular member is benched, in the order they were chosen.') },
     { key: 'strategy', label: t('Strategy'), type: 'select', options: ['failover', 'round_robin', 'weighted', 'fastest', 'parallel'],
       help: t('failover: in order, the next on failure. fastest: the quickest lately. parallel: ask several, take the first answer.') },
   ]);
@@ -99,7 +99,7 @@
     different_rcode: otherResponse,
     filtered,
   };
-  const words = { shareRequests: t('share of all upstream requests'), shareFailures: t('failure rate'), none: t('none'), backup: t('Backup:') };
+  const words = { shareRequests: t('share of all upstream requests'), shareFailures: t('failure rate'), none: t('none'), backup: t('Backup upstreams') };
   const opinions = (q: S['UpstreamQuality']) => results.reduce((n, [k]) => n + (q[k] as number), 0);
   const multiNode = $derived(checks.length > 1);
   const anyQuality = $derived(checks.some((c) => c.upstreams.length > 0));
@@ -262,7 +262,7 @@
   <ConfigEditor kind="upstream_group" path="upstream-groups" title={t('Upstream groups')} noun={t('upstream group')} fields={groupFields}
     summary={(d) => `${String(d.strategy ?? 'failover')}: ${((d.members as string[]) ?? []).join(', ')}`} detail={backups} onchanged={reload}>
     {#snippet caption()}
-      {t('A backup is asked only while every regular member is benched, in the order listed.')}
+      {t('A backup is asked only while every regular member is benched, in the order they were chosen.')}
     {/snippet}
   </ConfigEditor>
   <p class="muted small">

@@ -27,8 +27,9 @@ const RULE = makeRule({ data: DATA, help: HELP, messages: MESSAGES });
 /** What the file makes: two upstreams, groups that use them as backups (`pair` asks spare-b before spare-a), and the groups its tests save. */
 const SPARE = ['spare-a', 'spare-b'];
 const GROUPS = ['pair', 'solo', 'fresh', 'edit'];
-const FIELD_HELP = 'Asked in the order you tick them, and only while every regular member is benched.';
-const HELP_LINE = 'A backup is asked only while every regular member is benched, in the order listed.';
+// One sentence says it on the form and under the groups (the languages' coverage leaves room for three new messages: this, the
+// label of the field and of the line of a group's backups, and the chip).
+const HELP_LINE = 'A backup is asked only while every regular member is benched, in the order they were chosen.';
 
 async function signIn(page: Page) {
   await page.goto('/');
@@ -121,7 +122,7 @@ test('ups_013 the group form has a Backup upstreams field after the members: emp
   await expect(field.getByRole('checkbox', { name: 'spare-a' })).toBeVisible();
   await expect(field.getByRole('checkbox', { checked: true })).toHaveCount(0);
   expect(await form.getByRole('group').evaluateAll((l) => l.map((e) => e.getAttribute('aria-label')))).toEqual(['Upstreams', 'Backup upstreams']);
-  await expect(form.getByText(FIELD_HELP)).toBeVisible();
+  await expect(form.getByText(HELP_LINE)).toBeVisible();
 });
 
 test('ups_013 the Backup upstreams field offers upstreams that are not members of the group', async ({ page }) => {
@@ -244,7 +245,7 @@ test("ups_013 the Upstreams page lists a group's backups on a line of their own,
   const pair = entry(page, 'pair');
   // The members read as they did.
   await expect(pair).toContainText('failover: router');
-  await expect(pair.getByTestId('group-backup')).toContainText('Backup');
+  await expect(pair.getByTestId('group-backup')).toContainText('Backup upstreams');
   await expect(pair.getByTestId('group-backup').locator('.chip')).toHaveText(['spare-b', 'spare-a']);
   await expect(entry(page, 'solo').getByTestId('group-backup').locator('.chip')).toHaveText(['spare-a']);
   // A group with no backup has no such line.

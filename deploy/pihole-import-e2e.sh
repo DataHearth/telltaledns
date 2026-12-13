@@ -109,10 +109,27 @@ printf "192.168.1.10 nas.lan\nfd00::10 nas.lan\n" > /etc/pihole/custom.list
 printf "cname=media.lan,nas.lan\ncname=tv.lan,nas.lan,300\n" > /etc/dnsmasq.d/05-pihole-custom-cname.conf
 printf "dhcp-host=aa:bb:cc:dd:ee:01,192.168.1.50,kids-tablet\n" > /etc/dnsmasq.d/04-pihole-static-dhcp.conf
 printf "RATE_LIMIT=500/60\nBLOCKINGMODE=NXDOMAIN\nPRIVACYLEVEL=1\n" >> /etc/pihole/pihole-FTL.conf'
-seed tt-ph5 "sqlite3"
-# The web UI's Teleporter export, run directly.
-docker exec tt-ph5 sh -c 'php /var/www/html/admin/scripts/pi-hole/php/teleporter.php > /tmp/tp.tar.gz'
-docker cp tt-ph5:/tmp/tp.tar.gz "$E/v5.tar.gz" >/dev/null
+# The export must carry the rows just seeded. Once, in a full test run, it held none of them (the Pi-hole defaults only) although the
+# seed had succeeded, and repeated runs of this fixture did not show it again: so the group is looked for in the archive, the seed is
+# made again only if the container lost its rows, and the export is made again, up to three times. The importer is judged only on an
+# export that holds the seed; the container's own log is kept for a run that never gets one.
+have=0
+for attempt in 1 2 3; do
+  # Seeded the first time; after a miss, only if the container lost its rows.
+  if [ "$attempt" = 1 ] || [ "${have:-0}" = 0 ]; then seed tt-ph5 "sqlite3"; fi
+  # The web UI's Teleporter export, run directly.
+  docker exec tt-ph5 sh -c 'php /var/www/html/admin/scripts/pi-hole/php/teleporter.php > /tmp/tp.tar.gz'
+  docker cp tt-ph5:/tmp/tp.tar.gz "$E/v5.tar.gz" >/dev/null
+  found=$(tar -xzOf "$E/v5.tar.gz" 2>/dev/null | grep -ac Kids || true)
+  [ "${found:-0}" -gt 0 ] && break
+  have=$(docker exec tt-ph5 sqlite3 /etc/pihole/gravity.db "select count(*) from \"group\" where name='Kids'" 2>/dev/null || echo 0)
+  echo "the v5 export held no seeded group (attempt $attempt; the container holds the group: ${have:-0}): exporting again"
+  if [ "$attempt" = 3 ]; then
+    docker logs --tail 40 tt-ph5 > "$E/tt-ph5.log" 2>&1 || true
+    fail "the Pi-hole v5 export never held the seeded group"
+  fi
+  sleep 5
+done
 docker rm -f tt-ph5 >/dev/null
 
 port=25961

@@ -3088,6 +3088,9 @@ pub struct DrillStart {
     pub preview: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The configuration version this was checked against (a plan sends it back in `If-Match`).
+    #[serde(default)]
+    pub config_version: u64,
 }
 
 /// REQ: CLU-014 — the drill running on a node.

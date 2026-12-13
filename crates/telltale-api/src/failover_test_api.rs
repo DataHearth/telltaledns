@@ -170,7 +170,7 @@ async fn start(
 
 /// The configuration version now (a read: a replica may ask the primary, so off the runtime's
 /// worker); 0 when it can't be read.
-async fn config_version(backend: &Shared) -> u64 {
+pub(crate) async fn config_version(backend: &Shared) -> u64 {
     let b = Arc::clone(backend);
     crate::blocking(move || Ok(b.config_version()))
         .await

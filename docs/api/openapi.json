@@ -15069,6 +15069,12 @@
             },
             "description": "Every precondition (on a start, all hold)."
           },
+          "configVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The configuration version this was checked against (a plan sends it back in `If-Match`).",
+            "minimum": 0
+          },
           "devices": {
             "type": "array",
             "items": {

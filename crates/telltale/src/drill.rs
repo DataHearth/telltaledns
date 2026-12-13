@@ -751,6 +751,7 @@ pub(crate) async fn start_here(src: Arc<Sources>, req: Request) -> Result<DrillS
         handover: "not_needed".into(),
         preview: preview(for_secs, hit.len(), all, mode),
         note: None,
+        config_version: 0,
     };
     let no_device = !all && hit.is_empty();
     if dry_run {

@@ -8263,3 +8263,67 @@ async fn ups_014_a_failover_test_plan_is_made_and_applied() {
     assert!(!seen[1].dry_run && seen[1].probes_only, "{seen:?}");
     assert_eq!(seen[1].reason, "do the backups answer?", "{seen:?}");
 }
+
+/// REQ: CLU-014, AGT-007 — a backend whose drill answers a dry run the way the real node does: it
+/// says what it would do, and the configuration version is the backend's own.
+struct DrillBackend {
+    inner: Fake,
+}
+
+impl Backend for DrillBackend {
+    fake_reads!();
+    fn config_version(&self) -> u64 {
+        9
+    }
+    fn drill(
+        &self,
+        node: &str,
+        w: crate::DrillWrite,
+    ) -> BoxFuture<Result<crate::model::DrillStart, Problem>> {
+        let out = crate::model::DrillStart {
+            node: node.to_owned(),
+            dry_run: matches!(w, crate::DrillWrite::Start { dry_run: true, .. }),
+            preview: "For 30 seconds the node stops answering the group iot.".into(),
+            ..Default::default()
+        };
+        Box::pin(async move { Ok(out) })
+    }
+}
+
+/// REQ: CLU-014, AGT-001, AGT-007 — `plan_failover_drill` makes a plan: its dry run is the REST
+/// start with `dryRun`, it keeps the configuration version the dry run reports (a plan without one
+/// is refused), and a drill's answer to the REST start says that version too.
+#[tokio::test]
+async fn clu_014_a_failover_drill_plan_is_made_and_keeps_the_config_version() {
+    let backend = Arc::new(DrillBackend {
+        inner: Fake::default(),
+    });
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(&app, "tester", &["ops:drill", "analytics:read"]).await;
+    let made = mcp_call(
+        &app,
+        &agent,
+        "plan_failover_drill",
+        serde_json::json!({"group": "iot", "forSecs": 30, "reason": "does the second server work?"}),
+    )
+    .await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let plan = &made["result"]["structuredContent"];
+    assert_eq!(plan["state"], "ready", "{made}");
+    assert_eq!(plan["preview"]["configVersion"], 9, "{made}");
+    // The REST start says the version too, on a dry run and on a start.
+    let body =
+        r#"{"targets":{"group":"iot"},"forSecs":30,"reason":"does the second server work?"}"#;
+    for (query, status) in [("?dryRun=true", StatusCode::OK), ("", StatusCode::CREATED)] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/nodes/local/drill{query}"))
+            .header("authorization", format!("Bearer {}", app.bearer))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, status, "{query}: {v}");
+        assert_eq!(v["configVersion"], 9, "{query}: {v}");
+    }
+}

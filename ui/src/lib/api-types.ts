@@ -5441,6 +5441,11 @@ export interface components {
             baseline: number;
             /** @description Every precondition (on a start, all hold). */
             checks: components["schemas"]["DrillCheck"][];
+            /**
+             * Format: int64
+             * @description The configuration version this was checked against (a plan sends it back in `If-Match`).
+             */
+            configVersion?: number;
             /** @description On a dry run: the devices it would stop answering (at most 200). */
             devices?: components["schemas"]["DrillTargetDevice"][];
             dryRun: boolean;

@@ -7,7 +7,8 @@
 //! when any node failed. The nodes are asked one after another, never together. It signs in like
 //! every `telltale ctl` command (`TELLTALE_TOKEN` or `--token-file`): the call needs an
 //! administrator's API token, or one for agent tools that holds the `ops:failover_test` permission.
-//! What the node says is printed without control characters.
+//! `start` and `stop` say why in the reason header (`--reason`, or the command itself); `status`
+//! changes nothing and sends none. What the node says is printed without control characters.
 
 use std::fmt::Write as _;
 
@@ -25,7 +26,7 @@ pub(crate) enum FailoverTestCmd {
     /// whether they answered. The preview is printed before anything starts.
     Start(StartArgs),
     /// End a node's failover test now (the result is printed).
-    Stop(NodesArgs),
+    Stop(StopArgs),
     /// The failover test a node runs and its last results.
     Status(NodesArgs),
 }
@@ -56,12 +57,23 @@ pub(crate) struct StartArgs {
     pub(crate) probes_only: bool,
 }
 
-/// The nodes `stop` and `status` ask.
+/// The nodes `status` asks.
 #[derive(Debug, clap::Args)]
 pub(crate) struct NodesArgs {
     /// A node (repeat for several; default: `local`).
     #[arg(long = "node")]
     pub(crate) nodes: Vec<String>,
+}
+
+/// `telltale ctl failover-test stop`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct StopArgs {
+    /// A node (repeat for several; default: `local`).
+    #[arg(long = "node")]
+    pub(crate) nodes: Vec<String>,
+    /// Why (shown in the audit log; sent as the reason header). Default: the command itself.
+    #[arg(long)]
+    pub(crate) reason: Option<String>,
 }
 
 /// The nodes asked: those named, or `local`.
@@ -97,6 +109,13 @@ pub(crate) async fn failover_test(
     match cmd {
         FailoverTestCmd::Start(a) => start(api, a, json_out, say, &mut out).await,
         FailoverTestCmd::Stop(a) => {
+            // REQ: AGT-005 — an end is a change: an API token for agent tools is refused unless the
+            // call says why in a header, as `start` does.
+            let api = &api.with_reason(
+                a.reason
+                    .clone()
+                    .unwrap_or_else(|| "telltale ctl failover-test stop".to_owned()),
+            );
             for node in nodes_of(a.nodes) {
                 let result = api
                     .call(

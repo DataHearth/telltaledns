@@ -10,6 +10,8 @@
   import SortTh from '../lib/components/SortTh.svelte';
   import { sortBy, toggleSort, type SortState } from '../lib/sort';
   import { currentMode } from '../lib/mode.svelte';
+  import { can } from '../lib/session.svelte';
+  import FailoverTest from '../lib/components/FailoverTest.svelte';
   import { href } from '../lib/router.svelte';
   import ConfigEditor, { type Field } from '../lib/components/ConfigEditor.svelte';
   import LatencyHeatmap from '../lib/components/LatencyHeatmap.svelte';
@@ -44,6 +46,9 @@
   const byKey = $derived(new Map(latency.map((r) => [r.key, r])));
   const advanced = $derived(currentMode() === 'advanced');
   const totalRequests = $derived(upstreams.reduce((a, u) => a + u.requests, 0));
+  // REQ: UPS-014, API-004 (ADR-277, T44.8) — the failover test is an admin's, in advanced mode, and needs a group with backups.
+  const backupGroups = $derived([...new Set(upstreams.flatMap((u) => u.backupGroups))].sort());
+  const canTest = $derived(can('admin') && advanced && backupGroups.length > 0);
 
   // REQ: UPS-006, OBS-011 — what the failures were, which says what to fix: timeouts point at
   // the path, network errors at the connection, SERVFAIL at the domain asked about.
@@ -100,6 +105,14 @@
     filtered,
   };
   const words = { shareRequests: t('share of all upstream requests'), shareFailures: t('failure rate'), none: t('none'), backup: t('Backup upstreams') };
+  // The failover test reads these here, in this page's context: the words are the ones the page already has.
+  const failoverWords = {
+    group: t('Upstream groups'),
+    node: t('Node'),
+    upstream: t('Upstream'),
+    failures: t('Failures'),
+    backupOf: (g: string) => t('backup of {group}', { group: g }),
+  };
   const opinions = (q: S['UpstreamQuality']) => results.reduce((n, [k]) => n + (q[k] as number), 0);
   const multiNode = $derived(checks.length > 1);
   const anyQuality = $derived(checks.some((c) => c.upstreams.length > 0));
@@ -149,6 +162,7 @@
 <div class="page">
   <h1>{t('Upstreams')}<HelpButton id="upstreams" /></h1>
   <ErrorNote {error} />
+  {#if canTest}<FailoverTest groups={backupGroups} words={failoverWords} />{/if}
   <section class="card">
     <div class="table-wrap">
       <table>

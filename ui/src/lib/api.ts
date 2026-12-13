@@ -329,6 +329,15 @@ export const api = {
   drills: (limit = 20) => get<S['DrillPage']>('/drills', { limit }),
   drillReport: (id: string) => get<S['DrillReport']>(`/drills/${encodeURIComponent(id)}`),
   affinity: (window = '7d') => get<S['AffinityPage']>('/clients/affinity', { window }),
+  // REQ: UPS-014 (ADR-277) — the failover test of an upstream group on a node (admins start and end it; anyone signed in reads it).
+  failoverTest: (node: string) => get<S['FailoverTestState']>(`/nodes/${encodeURIComponent(node)}/failover-test`),
+  // The reason is the same for every start made here: what the audit log says of it.
+  startFailoverTest: (node: string, body: Omit<S['FailoverTestRequest'], 'reason'>, dryRun = false) =>
+    call<S['FailoverTestStart']>('POST', `/nodes/${encodeURIComponent(node)}/failover-test`, {
+      body: { ...body, reason: 'started from the web UI' },
+      query: { dryRun: dryRun || undefined },
+    }),
+  endFailoverTest: (node: string) => call<S['FailoverTestResult']>('DELETE', `/nodes/${encodeURIComponent(node)}/failover-test`),
   // REQ: CLU-013 (T13.2) — staged rollouts and pins (commands need an admin).
   rolloutStatus: () => get<S['RolloutStatus']>('/cluster/rollout'),
   clusterVersions: () => get<S['ClusterVersions']>('/cluster/versions'),

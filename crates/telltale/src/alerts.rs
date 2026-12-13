@@ -1634,7 +1634,7 @@ mod tests {
                 1000,
                 &[],
                 &Paused::default(),
-                &Default::default(),
+                &std::cell::OnceCell::default(),
             )
         };
         let anomaly = o(AlertWhen::Anomaly);
@@ -1699,7 +1699,7 @@ mod tests {
                 1000,
                 &[],
                 &Paused::default(),
-                &Default::default(),
+                &std::cell::OnceCell::default(),
             )
         };
         let anomaly = o(AlertWhen::Anomaly);
@@ -1878,7 +1878,7 @@ mod tests {
                 1000,
                 &[],
                 &Paused::default(),
-                &Default::default(),
+                &std::cell::OnceCell::default(),
             )
         };
         let subjects = |found: &Observed| found.iter().map(|(x, _)| x.clone()).collect::<Vec<_>>();
@@ -1965,7 +1965,16 @@ mod tests {
         let seen = |backend: &Stub, paused: &Paused| -> Vec<Observed> {
             rules
                 .iter()
-                .map(|r| observe(backend, r, 1000, &[], paused, &Default::default()))
+                .map(|r| {
+                    observe(
+                        backend,
+                        r,
+                        1000,
+                        &[],
+                        paused,
+                        &std::cell::OnceCell::default(),
+                    )
+                })
                 .collect()
         };
         let subjects = |o: &Observed| o.iter().map(|(x, _)| x.clone()).collect::<Vec<_>>();
@@ -2846,7 +2855,16 @@ mod tests {
             };
             rules
                 .iter()
-                .map(|x| observe(&b, x, 1000, &[], &Paused::default(), &Default::default()))
+                .map(|x| {
+                    observe(
+                        &b,
+                        x,
+                        1000,
+                        &[],
+                        &Paused::default(),
+                        &std::cell::OnceCell::default(),
+                    )
+                })
                 .collect()
         };
         let mut e = Engine::default();
@@ -3095,7 +3113,7 @@ mod tests {
             backup("cloudflare", "open", "default"),
         ]);
         let mut e = Engine::default();
-        assert!(play(&mut e, 1000, &rules, &on_backup).is_empty());
+        assert_eq!(play(&mut e, 1000, &rules, &on_backup), Vec::<Notice>::new());
         let n = play(&mut e, 1060, &rules, &on_backup);
         assert_eq!((n.len(), n[0].rule, n[0].firing), (1, 0, true));
         // The backup goes too: the first resolves now, the second has not waited yet.
@@ -3170,8 +3188,8 @@ mod tests {
             backup("cloudflare", "closed", "default"),
         ]);
         let mut e = Engine::default();
-        assert!(play(&mut e, 1000, &rules, &on_backup).is_empty());
-        assert!(play(&mut e, 1030, &rules, &on_backup).is_empty());
+        assert_eq!(play(&mut e, 1000, &rules, &on_backup), Vec::<Notice>::new());
+        assert_eq!(play(&mut e, 1030, &rules, &on_backup), Vec::<Notice>::new());
         assert!(
             play(&mut e, 1045, &rules, &healthy).is_empty(),
             "cleared once"
@@ -3212,7 +3230,7 @@ mod tests {
         assert_eq!(o[0].len(), 1, "benched while probed: {o:?}");
         assert_eq!(o[1], Observed::new(), "upstream_down follows `open` only");
         let mut e = Engine::default();
-        assert!(play(&mut e, 1000, &rules[..1], &open).is_empty());
+        assert_eq!(play(&mut e, 1000, &rules[..1], &open), Vec::<Notice>::new());
         assert!(
             play(&mut e, 1030, &rules[..1], &probing).is_empty(),
             "no reset"
@@ -3490,7 +3508,7 @@ mod tests {
     #[test]
     fn obs_010_group_alert_texts_render_as_written_for_every_destination() {
         let group = "a&b<c>|d";
-        let b = cluster_saying(
+        let cluster = cluster_saying(
             vec![
                 reason_from(
                     "group_on_backup",
@@ -3511,36 +3529,39 @@ mod tests {
             rule(AlertWhen::GroupOnBackup, 0),
             rule(AlertWhen::UpstreamGroupDown, 0),
         ];
-        let o = round(&b, &rules, &Paused::default());
-        for seen in &o {
-            assert_eq!(seen.len(), 1, "{o:?}");
+        let seen_by_rule = round(&cluster, &rules, &Paused::default());
+        for seen in &seen_by_rule {
+            assert_eq!(seen.len(), 1, "{seen_by_rule:?}");
             let (subject, summary) = seen[0].clone();
             assert_eq!(subject, "pi|a&b<c>|d");
-            let n = Notice {
+            let notice = Notice {
                 rule: 0,
                 subject: subject.clone(),
                 summary: summary.clone(),
                 firing: true,
             };
             let title = "r: pi|a&b<c>|d";
-            let (body, _, _) = render(&dest_of(AlertKind::Webhook), None, "r", &n, "pi");
-            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(v["subject"].as_str(), Some(subject.as_str()));
-            assert_eq!(v["summary"].as_str(), Some(summary.as_str()));
-            let (body, _, h) = render(&dest_of(AlertKind::Ntfy), None, "r", &n, "pi");
+            let (body, _, _) = render(&dest_of(AlertKind::Webhook), None, "r", &notice, "pi");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["subject"].as_str(), Some(subject.as_str()));
+            assert_eq!(json["summary"].as_str(), Some(summary.as_str()));
+            let (body, _, headers) = render(&dest_of(AlertKind::Ntfy), None, "r", &notice, "pi");
             assert_eq!(body, summary);
-            assert!(h.contains(&("Title".into(), title.into())), "{h:?}");
-            let (body, _, _) = render(&dest_of(AlertKind::Gotify), None, "r", &n, "pi");
-            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(v["title"].as_str(), Some(title));
-            assert_eq!(v["message"].as_str(), Some(summary.as_str()));
-            let (body, _, _) = render(&dest_of(AlertKind::Telegram), None, "r", &n, "pi");
+            assert!(
+                headers.contains(&("Title".into(), title.into())),
+                "{headers:?}"
+            );
+            let (body, _, _) = render(&dest_of(AlertKind::Gotify), None, "r", &notice, "pi");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["title"].as_str(), Some(title));
+            assert_eq!(json["message"].as_str(), Some(summary.as_str()));
+            let (body, _, _) = render(&dest_of(AlertKind::Telegram), None, "r", &notice, "pi");
             assert_eq!(body, format!("{title}\n{summary}"));
-            let (body, _, _) = render(&dest_of(AlertKind::Email), None, "r", &n, "pi");
+            let (body, _, _) = render(&dest_of(AlertKind::Email), None, "r", &notice, "pi");
             assert_eq!(body, summary);
-            let (body, _, _) = render(&dest_of(AlertKind::Slack), None, "r", &n, "pi");
-            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-            let slack = v["text"].as_str().unwrap();
+            let (body, _, _) = render(&dest_of(AlertKind::Slack), None, "r", &notice, "pi");
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let slack = json["text"].as_str().unwrap();
             assert!(slack.starts_with("*r: pi|a&amp;b&lt;c&gt;|d*\n"), "{slack}");
             assert!(!slack[1..].contains('<'), "no markup from a name: {slack}");
         }

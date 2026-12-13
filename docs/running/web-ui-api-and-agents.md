@@ -169,6 +169,7 @@ listen = "0.0.0.0:8053"
 | `GET /api/v1/audit?action=user.`, `GET /api/v1/audit/verify` | the audit log, newest first, and a check of its hash chain (admins) |
 | `GET /api/v1/queries/stream?status=blocked` | live queries as Server-Sent Events (`event: query` with a query-log row, `event: dropped` with how many matching queries were skipped). Filters: `name` + `match` (not regex), `client`, `group`, `status`, `qtype`, `upstream`, `minLatencyMs`, and `nameNot`, `clientNot`, `statusNot`, `qtypeNot` to keep what a filter does not match; `rate` caps events per second (default 500, at most 2000). At most 16 streams per node; follows the query-log privacy level (level 3: off) |
 | `GET /api/v1/explain?name=ads.example.com&client=192.168.1.20` | why a name is or isn't blocked for a device ([explain](../running.md#why-was-it-blocked-explain)) |
+| `POST` / `GET` / `DELETE /api/v1/nodes/{id}/failover-test` | start a [failover test](../running.md#testing-the-failover) of an upstream group on one node (admins; `?dryRun=true` lists the checks and sends nothing), read the running test and the last 5 results, or end it |
 | `GET /api/v1/lists`, `/groups`, `/clients`, `/upstreams` | the running configuration with list download state and upstream health (each upstream's `failuresByKind` says whether its failures were timeouts, connection errors, bad replies, unresolved names, SERVFAIL, REFUSED, or other errors) |
 
 The `upstream` filter (on `/queries`, the live tail, and in vqlog) takes an upstream's ID from `/api/v1/upstreams` and finds the forwarded queries it answered. When several devices ask the same name at once, one upstream answer serves them all, and each of their queries names that upstream. Queries logged by earlier builds carry none.
@@ -192,6 +193,7 @@ telltale ctl allow cdn.example.com --device living-room-tv
 telltale ctl rules                           # quick rules; `ctl unrule <id>` removes one
 telltale ctl pause --minutes 10              # `ctl resume` to undo
 telltale ctl maintenance start --for 30m --reason "SD card swap"   # `ctl maintenance end` to undo
+telltale ctl failover-test start default --secs 60 --reason "do the backups answer?"   # also stop and status; --dry-run, --probes-only (docs/running.md, Testing the failover)
 telltale ctl flush --name example.com --subtree
 telltale ctl lists                           # with unique names and hits
 telltale ctl plans                           # agents' pending changes; `ctl approve <id>` / `ctl reject <id>`
@@ -218,6 +220,7 @@ Give an AI assistant (or any automation) an **agent token** instead of your own 
 | `ops:pause`, `ops:cache`, `ops:anomalies`, `ops:maintenance`, `ops:annotate` | pause blocking; flush the cache; acknowledge device anomalies; start and end [node maintenance](../running.md#taking-a-node-down-for-maintenance) (at most 2 hours); leave [notes](monitoring.md#change-markers) on the time charts |
 | `dhcp:push` | push the leases of a DHCP server on another host (`POST /api/v1/dhcp/leases`) and **nothing else**: the token for a DHCP host, one for each host (it is not tied to a source name: trust it as much as the host; operator level, never a default scope, never granted to an OAuth sign-in for MCP, no MCP tool; it needs `X-Telltale-Reason` like every agent change, and `[agents] enabled = false` switches it off; see [OpenWrt](../openwrt.md#pushing-leases-from-another-host)) |
 | `ops:drill` | start and end [failover drills](../running.md#failover-drills) (at most 5 minutes; never a default scope) |
+| `ops:failover_test` | start and end a [failover test](../running.md#testing-the-failover) of an upstream group (at most 5 minutes; admin only; never a default permission) |
 | `cluster:admin` | promote a node to primary |
 | `cluster:upgrade` | ask native nodes to [install a newer version](../running.md#upgrading-from-the-cluster) (admin level, never a default scope, never granted to an OAuth sign-in for MCP: make an agent token for it, as the chart's upgrade hook needs) |
 
@@ -273,6 +276,8 @@ For agents that start their tools as a subprocess, use the stdio transport. It r
 | `start_maintenance`, `end_maintenance` | put a node in [maintenance](../running.md#taking-a-node-down-for-maintenance) for up to 2 hours (not ready, still answering, alerts paused), or end it (needs `ops:maintenance`; changes at once, audited) |
 | `plan_failover_drill` | plan a [failover drill](../running.md#failover-drills): the preview lists every precondition, the baseline, and the devices (needs `ops:drill` to apply; never a default scope) |
 | `drill_report` | the newest drills, or one report: who followed, who was stuck, time to failover, who came back |
+| `plan_failover_test` | plan a [failover test](../running.md#testing-the-failover) of an upstream group on one node: the preview says what the group will do and lists every check (needs `ops:failover_test`, an admin's, to apply; never a default permission). `probesOnly` plans only the probes |
+| `failover_test_status` | the failover test running on a node, if any, and the last results it kept: per backup, the answers, the failures, the probes and the verdict (needs `analytics:read`) |
 | `get_config` | one configuration section (no secrets). For groups, lists and upstreams it also returns `entries`: each entry's `kind`, `name` and `source` (where it comes from: `file`, `added`, `override`, `hidden`; see [Removing things](#removing-things)); at most 200 rows (the first 200 in a fixed order, upstreams before upstream groups, each in the node's order; the cap counts rows, not bytes, so names of about 100 characters or more can still push the section and the system information past the 32 KiB an answer holds), and when there are more the answer adds `entriesTruncated: true` and `entriesTotal`, the number there are |
 
 ### Analytics in one query (vqlog)

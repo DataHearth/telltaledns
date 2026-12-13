@@ -1965,7 +1965,7 @@
       "additionalProperties": false,
       "properties": {
         "backup": {
-          "description": "upstream_group: upstream names asked, in this order, only while no member has a closed circuit breaker (every member benched). No backup gets a name while a regular member's breaker is closed. Not members of the group, and not `ecs = \"client\"` upstreams. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes).",
+          "description": "upstream_group: upstream names asked, in this order, only while no member has a closed circuit breaker (every member benched). No backup gets a name while a regular member's breaker is closed, except while an operator has this group ask its backups first for a failover test (ADR-277). Not members of the group, and not `ecs = \"client\"` upstreams. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes).",
           "items": {
             "type": "string"
           },

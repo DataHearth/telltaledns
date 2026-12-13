@@ -767,7 +767,8 @@ pub struct UpstreamGroup {
     /// no member of `members` has a closed circuit breaker (every one is benched), and then after
     /// the members' own turn. No backup gets a name while a regular member's breaker is closed: a
     /// slow member, a SERVFAIL or REFUSED answer, a failing name and a DNSSEC retry never send a
-    /// query to one. A backup is an upstream of its own (named under `[[upstream]]`), may serve
+    /// query to one, except while an operator has this group ask its backups first for a failover
+    /// test (ADR-277). A backup is an upstream of its own (named under `[[upstream]]`), may serve
     /// several groups, and may be a regular member of another group, but not of this one; none can
     /// send clients' subnets (`ecs = "client"`). The strategy applies to `members` only. It is
     /// health-checked like any upstream (the root's NS records, no client name). When every member

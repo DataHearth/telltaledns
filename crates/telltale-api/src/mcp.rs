@@ -1688,7 +1688,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                 "url": {"type": "string", "description": "upstream: udp://, tcp://, tls://, https://, or quic:// address."},
                 "members": {"type": "array", "items": {"type": "string"}, "description": "upstream_group: upstream names."},
                 "strategy": {"type": "string", "enum": ["failover", "round_robin", "weighted", "fastest", "parallel"], "description": "upstream_group: how members are used."},
-                "backup": {"type": "array", "items": {"type": "string"}, "description": "upstream_group: upstream names asked, in this order, only while no member has a closed circuit breaker (every member benched). No backup gets a name while a regular member's breaker is closed. Not members of the group, and not `ecs = \"client\"` upstreams. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes)."},
+                "backup": {"type": "array", "items": {"type": "string"}, "description": "upstream_group: upstream names asked, in this order, only while no member has a closed circuit breaker (every member benched). No backup gets a name while a regular member's breaker is closed, except while an operator has this group ask its backups first for a failover test (ADR-277). Not members of the group, and not `ecs = \"client\"` upstreams. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes)."},
                 "reason": reason_schema()
             }, "required": ["kind", "name", "reason"], "additionalProperties": false})
             },
@@ -3728,6 +3728,13 @@ mod tests {
             doc.contains("No backup gets a name while a regular member's breaker is closed"),
             "{doc}"
         );
+        // REQ: UPS-014 (ADR-277) — the one exception is appended at the end of that sentence.
+        assert!(
+            doc.contains(
+                "is closed, except while an operator has this group ask its backups first for a failover test (ADR-277). Not members"
+            ),
+            "{doc}"
+        );
     }
 
     // REQ: UPS-014, AGT-007 (ADR-277) — the failover test tools: the plan tool needs a group and a
@@ -3807,11 +3814,7 @@ mod tests {
             (r.calls)(&json!({"node": "pi"})).unwrap()[0].1,
             "/api/v1/nodes/pi/failover-test"
         );
-        assert!(
-            r.description.contains("failover test"),
-            "{}",
-            r.description
-        );
+        assert!(r.description.contains("failover test"), "{}", r.description);
     }
 
     // REQ: FLT-004, API-002 (ADR-206) — Check now of a configured list is a tool that changes

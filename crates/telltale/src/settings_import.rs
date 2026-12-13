@@ -49,7 +49,7 @@ use super::{
     Sources, WriteBase, kind_name, norm, plan_client, plan_managed, provenance, write_base,
 };
 use crate::managed::{Entries, Ovr, is_plugin_url};
-use crate::routers::pushed::hides_text;
+use crate::routers::pushed::hides_text_shown;
 use crate::settings_file::{self, Kind, SettingsFile};
 
 /// The most entries (names) one import takes: more is a `422` that says to split the file.
@@ -62,14 +62,15 @@ pub(crate) const BUDGET: Duration = Duration::from_secs(20);
 const SHOWN: usize = 160;
 
 /// `text` as it is shown in an answer: control characters and the characters that reorder or hide
-/// the text around them (the rule shared by every name shown in the UI and in alerts,
-/// [`hides_text`]) are shown as `?`, and a long text is cut. A name in the file is the author's, so
-/// nothing of it reaches an answer, an audit entry or a terminal as it is.
+/// the text around them (the rule shared by every name that is shown or kept,
+/// [`hides_text_shown`]; the zero-width joiner and non-joiner are kept) are shown as `?`, and a
+/// long text is cut. A name in the file is the author's, so nothing of it reaches an answer, an
+/// audit entry or a terminal as it is.
 pub(crate) fn shown(text: &str) -> String {
     let mut out: String = text
         .chars()
         .take(SHOWN)
-        .map(|c| if hides_text(c) { '?' } else { c })
+        .map(|c| if hides_text_shown(c) { '?' } else { c })
         .collect();
     if text.chars().count() > SHOWN {
         out.push('~');

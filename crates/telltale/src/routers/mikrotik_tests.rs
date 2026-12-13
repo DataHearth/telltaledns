@@ -626,12 +626,13 @@ async fn t8_2_mikrotik_names_drop_control_characters() {
     );
 }
 
-/// REQ: T8.2, FLT-006 (ADR-224) — a name is also checked with the rule shared by every name shown in
-/// the UI and in alerts (`routers::pushed::hides_text`): the characters that hide or reorder text
+/// REQ: T8.2, FLT-006 (ADR-224) — a name is also checked with the rule shared by every name that is
+/// shown or kept (`routers::pushed::hides_text_shown`): the characters that hide or reorder text
 /// (zero-width and direction marks, the soft hyphen, variation selectors other than the emoji
 /// presentation selectors, tag characters, private use) are dropped, as control characters are; a
 /// name of nothing else is no name and the host name stands in for a comment that was; names in other
-/// scripts and the emoji presentation selector are kept.
+/// scripts and the emoji presentation selector are kept, and so are the zero-width joiner and
+/// non-joiner.
 #[tokio::test]
 async fn t8_2_mikrotik_names_drop_hidden_characters() {
     let lease = |n: u8, comment: Option<&str>, host: Option<&str>| {
@@ -651,6 +652,13 @@ async fn t8_2_mikrotik_names_drop_hidden_characters() {
         lease(3, None, Some("\u{e0001}\u{fe00}\u{f0000}")),
         lease(4, Some("Ноутбук"), Some("laptop")),
         lease(5, Some("\u{180e}\u{3164}TV\u{fff9}"), None),
+        lease(6, Some("\u{1bca0}\u{1d173}pc\u{1d17a}\u{1bca3}"), None),
+        // Thai, Devanagari, Khmer, Mongolian and Hangul jamo letters are names.
+        lease(7, Some("\u{e01}\u{e32}"), None),
+        lease(8, Some("\u{915}\u{93f}"), None),
+        lease(9, Some("\u{1780}\u{17b6}"), None),
+        lease(10, Some("\u{1820}"), None),
+        lease(11, Some("\u{1100}\u{1161}\u{11ab}"), None),
     ];
     let fake = poll_fake(PASS, 200, answer(&rows)).await;
     let names: Vec<Option<String>> = fake.result.unwrap().now.into_iter().map(|d| d.2).collect();
@@ -659,12 +667,52 @@ async fn t8_2_mikrotik_names_drop_hidden_characters() {
         [
             Some("Desk lamp".to_owned()),
             Some("Dad's phone \u{2764}\u{fe0f}".to_owned()),
-            Some("host-2".to_owned()),
+            // The comment is nothing but hidden characters: the host name stands in, as it was
+            // sent (the zero-width joiner is part of a name).
+            Some("host-\u{200d}2".to_owned()),
             None,
             Some("Ноутбук".to_owned()),
             Some("TV".to_owned()),
+            Some("pc".to_owned()),
+            Some("\u{e01}\u{e32}".to_owned()),
+            Some("\u{915}\u{93f}".to_owned()),
+            Some("\u{1780}\u{17b6}".to_owned()),
+            Some("\u{1820}".to_owned()),
+            Some("\u{1100}\u{1161}\u{11ab}".to_owned()),
         ]
     );
+}
+
+/// REQ: T8.2, FLT-006 (ADR-224) — a name keeps the zero-width joiner and non-joiner, which carry
+/// meaning in Persian, Indic scripts and emoji sequences (the other zero-width characters are
+/// dropped): Persian with the non-joiner, the family emoji, the technologist and a Sinhala conjunct
+/// are the names the router has.
+#[tokio::test]
+async fn t8_2_mikrotik_names_keep_the_zero_width_joiner_and_non_joiner() {
+    let samples = [
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} phone",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+        "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+    ];
+    let mut rows: Vec<serde_json::Value> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut l = bound(i);
+            l["comment"] = (*s).into();
+            l
+        })
+        .collect();
+    // A joiner beside a zero-width space: only the space goes.
+    let mut mixed = bound(samples.len());
+    mixed["comment"] = "a\u{200b}\u{200d}b\u{200c}c".into();
+    rows.push(mixed);
+    let fake = poll_fake(PASS, 200, answer(&rows)).await;
+    let names: Vec<Option<String>> = fake.result.unwrap().now.into_iter().map(|d| d.2).collect();
+    let mut want: Vec<Option<String>> = samples.iter().map(|s| Some((*s).to_owned())).collect();
+    want.push(Some("a\u{200d}b\u{200c}c".to_owned()));
+    assert_eq!(names, want);
 }
 
 /// `n` bound and `n` offline static leases for router `r` (0..), at addresses of 15 characters

@@ -6,7 +6,9 @@
 
 use std::time::Instant;
 
-use super::pushed::{MAX_ENTRIES, MAX_SOURCES, PUSH_TTL, Refused, Row, hides_text};
+use super::pushed::{
+    MAX_ENTRIES, MAX_SOURCES, PUSH_TTL, Refused, Row, hides_text, hides_text_shown,
+};
 use super::*;
 use crate::devices::{Names, PeerMacs, eligible, router_bindings};
 
@@ -736,6 +738,35 @@ fn flt_006_the_name_rule_refuses_the_interlinear_annotation_marks() {
 }
 
 #[test]
+fn flt_006_the_name_rule_refuses_the_shorthand_format_letters() {
+    // U+1BCA0..=U+1BCA3: invisible format characters of the Duployan shorthand. The characters
+    // either side (U+1BC9F, a punctuation mark, and the unassigned U+1BCA4) stay allowed.
+    assert_range_refused('\u{1bca0}', '\u{1bca3}');
+}
+
+#[test]
+fn flt_006_the_name_rule_refuses_the_musical_beam_tie_slur_and_phrase_marks() {
+    // U+1D173..=U+1D17A: invisible format characters. The musical marks either side (U+1D172, a
+    // combining flag, and U+1D17B, a combining accent) are visible and stay allowed.
+    assert_range_refused('\u{1d173}', '\u{1d17a}');
+}
+
+/// The variation selectors supplement (U+E0100..=U+E01EF) is kept on purpose: Japanese names use
+/// it in ideographic variation sequences. A later change that refuses it has to change this test.
+#[test]
+fn flt_006_the_name_rule_keeps_the_variation_selectors_supplement() {
+    for c in '\u{e0100}'..='\u{e01ef}' {
+        assert!(!hides_text(c), "U+{:04X} is refused", u32::from(c));
+        assert!(!hides_text_shown(c), "U+{:04X} is refused", u32::from(c));
+    }
+    // The characters just outside it are unassigned and stay allowed, as before.
+    assert!(!hides_text('\u{e00ff}'));
+    assert!(!hides_text('\u{e01f0}'));
+    // A Japanese name with an ideographic variation sequence (U+845B U+E0101) is a name.
+    assert!(!"\u{845b}\u{e0101}\u{57ce}".chars().any(hides_text));
+}
+
+#[test]
 fn flt_006_the_name_rule_refuses_tag_characters() {
     assert_range_refused('\u{e0000}', '\u{e007f}');
 }
@@ -777,10 +808,75 @@ fn flt_006_the_name_rule_keeps_ordinary_names() {
         "\u{1f44d}\u{1f3fd}",
         "1\u{fe0f}\u{20e3}",
         "no\u{a0}break",
+        // Letters of scripts that sit next to refused characters: Thai (U+0E01), Devanagari
+        // (U+0915), Khmer (U+1780), the Mongolian letter A (U+1820), and the Hangul jamo a syllable
+        // is made of (U+1100, U+1161, U+11AB), which are not the fillers (U+115F, U+1160).
+        "\u{e01}\u{e32}",
+        "\u{915}\u{93f}",
+        "\u{1780}\u{17b6}",
+        "\u{1820}",
+        "\u{1100}\u{1161}\u{11ab}",
     ] {
         assert!(
             !name.chars().any(hides_text),
             "{name:?} holds a refused character"
+        );
+        assert!(
+            !name.chars().any(hides_text_shown),
+            "{name:?} holds a refused character"
+        );
+    }
+}
+
+/// REQ: API-010, FLT-006, API-014, T8.2 — the rule for the places that show or keep a name
+/// (`hides_text_shown`) is the rule for a pushed name without the zero-width joiner and
+/// non-joiner, which carry meaning in Persian, Indic scripts and emoji sequences: they differ on
+/// exactly U+200C and U+200D, over every character there is.
+#[test]
+fn flt_006_the_shown_rule_differs_from_the_pushed_rule_on_the_joiner_and_non_joiner_only() {
+    let differ: Vec<char> = ('\0'..=char::MAX)
+        .filter(|&c| hides_text(c) != hides_text_shown(c))
+        .collect();
+    assert_eq!(differ, ['\u{200c}', '\u{200d}']);
+    for c in differ {
+        assert!(
+            hides_text(c),
+            "U+{:04X} is allowed for a push",
+            u32::from(c)
+        );
+        assert!(!hides_text_shown(c), "U+{:04X} is refused", u32::from(c));
+    }
+    // The other zero-width and format characters are refused by both.
+    for c in [
+        '\u{ad}', '\u{200b}', '\u{200e}', '\u{200f}', '\u{2060}', '\u{2061}', '\u{2064}',
+        '\u{feff}',
+    ] {
+        assert!(
+            hides_text(c) && hides_text_shown(c),
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+}
+
+/// REQ: API-010, FLT-006, API-014, T8.2 — the names that need a joiner are names for the rule of
+/// the places that show or keep a name, and are refused for a push: Persian with the zero-width
+/// non-joiner, the family emoji and the technologist, an Indic conjunct with the zero-width joiner.
+#[test]
+fn flt_006_the_shown_rule_keeps_the_names_that_need_a_joiner() {
+    for name in [
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} phone",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+        "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+    ] {
+        assert!(
+            !name.chars().any(hides_text_shown),
+            "{name:?} holds a refused character"
+        );
+        assert!(
+            name.chars().any(hides_text),
+            "{name:?} is allowed for a push"
         );
     }
 }
@@ -804,6 +900,8 @@ fn flt_006_the_name_rule_refuses_exactly_the_listed_characters() {
         ('\u{feff}', '\u{feff}'),
         ('\u{ffa0}', '\u{ffa0}'),
         ('\u{fff9}', '\u{fffb}'),
+        ('\u{1bca0}', '\u{1bca3}'),
+        ('\u{1d173}', '\u{1d17a}'),
         ('\u{e000}', '\u{f8ff}'),
         ('\u{e0000}', '\u{e007f}'),
         ('\u{f0000}', '\u{ffffd}'),

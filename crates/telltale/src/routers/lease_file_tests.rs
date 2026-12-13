@@ -234,8 +234,8 @@ fn flt_006_a_bad_name_loses_its_name_and_keeps_its_row() {
 #[test]
 fn flt_006_a_name_with_a_hidden_character_loses_its_name_and_keeps_its_row() {
     const HIDDEN: &str = "\u{7}\u{85}\u{ad}\u{34f}\u{61c}\u{1160}\u{180e}\u{200b}\u{2028}\u{202e}\
-        \u{2065}\u{2066}\u{3164}\u{fe00}\u{feff}\u{fff9}\u{e000}\u{e0001}\u{f0000}\
-        \u{10fffd}";
+        \u{2065}\u{2066}\u{3164}\u{fe00}\u{feff}\u{fff9}\u{1bca0}\u{1d173}\u{e000}\u{e0001}\
+        \u{f0000}\u{10fffd}";
     for c in HIDDEN.chars() {
         assert!(pushed::hides_text(c), "U+{:04X}", u32::from(c));
         let line = format!("1765400000 aa:bb:cc:00:00:01 192.168.1.20 a{c}b *");

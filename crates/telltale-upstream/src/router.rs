@@ -992,7 +992,7 @@ members = ["slow", "quick", "plain"]
                 assert_eq!(h.admit(probe), Admission::Probe, "{name}: probe {i}");
                 h.record(false, Duration::from_millis(1), probe);
                 let wait = Duration::from_secs(*secs);
-                let early = probe + wait - Duration::from_millis(1);
+                let early = probe + wait.saturating_sub(Duration::from_millis(1));
                 assert_eq!(h.admit(early), Admission::No, "{name}: {secs} s");
                 probe += wait;
             }

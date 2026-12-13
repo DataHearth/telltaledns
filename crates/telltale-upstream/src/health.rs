@@ -776,13 +776,17 @@ mod tests {
     /// [`assert_waits`] for an `h` that opened at `t` already.
     fn waits_after_opening(h: &Health, t: Instant, waits: &[u64]) -> Instant {
         let mut probe = t + BASE_BACKOFF;
-        assert_eq!(h.admit(probe - MS), Admission::No, "the first wait is 10 s");
+        assert_eq!(
+            h.admit(t + BASE_BACKOFF.saturating_sub(MS)),
+            Admission::No,
+            "the first wait is 10 s"
+        );
         for (i, secs) in waits.iter().enumerate() {
             assert_eq!(h.admit(probe), Admission::Probe, "probe {i} is due");
             h.record(false, MS, probe);
             let wait = Duration::from_secs(*secs);
             assert_eq!(
-                h.admit(probe + wait - MS),
+                h.admit(probe + wait.saturating_sub(MS)),
                 Admission::No,
                 "the wait after probe {i} is {secs} s: not over a millisecond before"
             );
@@ -801,7 +805,7 @@ mod tests {
         }
         assert_eq!(h.snapshot().breaker, Breaker::Open);
         assert_eq!(
-            h.admit(probe + BASE_BACKOFF - MS),
+            h.admit(probe + BASE_BACKOFF.saturating_sub(MS)),
             Admission::No,
             "back to the first wait"
         );

@@ -343,12 +343,49 @@ pub(super) fn strict_mac(s: &str) -> Option<[u8; 6]> {
     Some(out)
 }
 
-/// Characters that are not control characters but reorder or hide text: bidi overrides and
-/// isolates, zero-width and joiner marks, the byte order mark, the soft hyphen.
-fn invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+/// REQ: API-010, FLT-006 (ADR-248) — whether `c` hides or reorders text, so that a name shown in the
+/// UI or in an alert may not hold it. The one rule for every place that checks such a name (a
+/// pushed host name, a MikroTik lease's name, the names `telltale ctl` prints, the names in the
+/// answer of a settings import). It refuses:
+///
+/// - the control characters (C0, DEL and C1);
+/// - the soft hyphen, the combining grapheme joiner, the Arabic letter mark, the Hangul and
+///   halfwidth Hangul fillers, the Khmer inherent vowels, the Mongolian variation selectors and
+///   vowel separator (U+180B to U+180F);
+/// - the zero-width, joiner and direction marks (U+200B to U+200F), the line and paragraph
+///   separators and the embeddings, overrides and isolates (U+2028 to U+202E), and the other format
+///   characters up to U+206F (U+2060 to U+206F, with the reserved U+2065 between them);
+/// - the variation selectors U+FE00 to U+FE0D, the byte order mark, the interlinear annotation
+///   marks (U+FFF9 to U+FFFB), the tag characters (U+E0000 to U+E007F) and the private use areas.
+///
+/// The emoji text and presentation selectors (U+FE0E and U+FE0F) are NOT refused, so a name such as
+/// "Dad's phone ❤️" stays a name; nor are letters written right to left (only the characters that
+/// set a direction are). The check runs when a name is read, never per query, and builds nothing.
+pub(crate) fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0d}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e000}'..='\u{f8ff}'
+                | '\u{e0000}'..='\u{e007f}'
+                | '\u{f0000}'..='\u{ffffd}'
+                | '\u{100000}'..='\u{10fffd}'
+        )
 }
 
 /// REQ: API-010, FLT-006 (ADR-248) — checks the leases of a push and turns them into rows. A value
@@ -387,7 +424,7 @@ pub(crate) fn check(
             .map(str::trim)
             .filter(|h| !h.is_empty() && *h != "*");
         if let Some(h) = name
-            && (h.len() > 253 || h.chars().any(|c| c.is_control() || invisible(c)))
+            && (h.len() > 253 || h.chars().any(hides_text))
         {
             return Err(Problem::invalid(format!(
                 "`leases[{i}].hostname`: too long, or has control or invisible characters"

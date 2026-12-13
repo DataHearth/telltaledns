@@ -227,6 +227,39 @@ fn flt_006_a_bad_name_loses_its_name_and_keeps_its_row() {
     assert_eq!(named, vec![long_ok.as_str(), "my-host_1.lan"]);
 }
 
+/// REQ: FLT-006 (ADR-267) — this reader keeps only the names dnsmasq writes, which no character the
+/// shared name rule refuses (`pushed::hides_text`: the ones that hide or reorder text) belongs to:
+/// the first and the last of each class cost the row its name and not the row, and so does every
+/// character of the rule when a name is checked on its own. The rule needs no call here.
+#[test]
+fn flt_006_a_name_with_a_hidden_character_loses_its_name_and_keeps_its_row() {
+    const HIDDEN: &str = "\u{7}\u{85}\u{ad}\u{34f}\u{61c}\u{1160}\u{180e}\u{200b}\u{2028}\u{202e}\
+        \u{2065}\u{2066}\u{3164}\u{fe00}\u{feff}\u{fff9}\u{e000}\u{e0001}\u{f0000}\
+        \u{10fffd}";
+    for c in HIDDEN.chars() {
+        assert!(pushed::hides_text(c), "U+{:04X}", u32::from(c));
+        let line = format!("1765400000 aa:bb:cc:00:00:01 192.168.1.20 a{c}b *");
+        let p = read(&text(&[&line])).unwrap();
+        assert_eq!(
+            devices(&p),
+            vec![dev("aa:bb:cc:00:00:01", 1, 20, None)],
+            "U+{:04X}: the row stays, without its name",
+            u32::from(c)
+        );
+        assert_eq!(p.counts.nameless, 1);
+    }
+    for c in '\0'..=char::MAX {
+        if pushed::hides_text(c) {
+            assert!(
+                !plain_name(&format!("a{c}b")),
+                "U+{:04X} is allowed in a name",
+                u32::from(c)
+            );
+        }
+    }
+    assert!(plain_name("my-host_1.lan"));
+}
+
 /// REQ: FLT-006, NFR-004 (ADR-267) — a line over 2 KiB and a line that is not UTF-8 are skipped and
 /// counted; a file in which not one line is a lease line of any kind (a wrong path, a log, a binary,
 /// blank lines) is a failed read, not an empty set.

@@ -1074,6 +1074,47 @@ fn api_014_ctl_export_settings_summary_shows_no_bidi_control() {
     assert_eq!(printable("naïve café 日本語"), "naïve café 日本語");
 }
 
+/// REQ: API-014 — `printable` follows the rule shared by every name shown in the UI and in alerts
+/// (`routers::pushed::hides_text`): the first and the last character of each class of characters
+/// that hide or reorder text become `?` (not only the direction controls), every other character is
+/// as it was, and so are the names in other scripts and the emoji presentation selector.
+#[test]
+fn api_014_ctl_printable_replaces_each_class_of_hidden_character() {
+    const HIDDEN: &str = "\u{7}\u{7f}\u{9f}\u{ad}\u{34f}\u{61c}\u{115f}\u{1160}\u{17b4}\u{17b5}\u{180b}\
+        \u{180f}\u{200b}\u{200d}\u{200f}\u{2028}\u{2029}\u{202e}\u{2060}\u{2065}\
+        \u{2066}\u{206f}\u{3164}\u{fe00}\u{fe0d}\u{feff}\u{ffa0}\u{fff9}\u{fffb}\
+        \u{e000}\u{f8ff}\u{e0000}\u{e007f}\u{f0000}\u{ffffd}\u{100000}\u{10fffd}";
+    for c in HIDDEN.chars() {
+        assert_eq!(
+            printable(&format!("a{c}b")),
+            "a?b",
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+    for name in [
+        "Dad's phone \u{2764}\u{fe0f}",
+        "tv\u{fe0e}",
+        "Ноутбук Ани",
+        "我的电脑",
+        "جهاز المكتب",
+        "מחשב של דנה",
+        "büro-tv",
+    ] {
+        assert_eq!(printable(name), name);
+    }
+    // Character by character, it is the shared rule and nothing else.
+    for c in '\0'..=char::MAX {
+        let s = c.to_string();
+        assert_eq!(
+            printable(&s) != s,
+            crate::routers::pushed::hides_text(c),
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+}
+
 /// The files in `dir`, by name.
 fn files_in(dir: &std::path::Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)

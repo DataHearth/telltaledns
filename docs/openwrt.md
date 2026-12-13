@@ -496,7 +496,7 @@ Things to know:
 - **The script's lock** is a directory in `/tmp`. A run that finds it younger than 5 minutes ends quietly (one push is running); an older one is a run that was killed, and the script removes it and says so in the system log.
 - The token is in the script's command line while it runs, so other local users of the DHCP host could read it with `ps`: use it on a host only you use, with the token file readable by root alone. (`curl` can read a header from a file; `uclient-fetch` cannot.)
 - A whole-set push needs no `Idempotency-Key`: sending the same list twice is the same as once (and the answer says `"changed": false`).
-- `*` (dnsmasq's "no name") and empty names mean no name. Names are plain text: control characters and invisible format characters are refused.
+- `*` (dnsmasq's "no name") and empty names mean no name. Names are plain text: a control character, or an invisible or reordering character, is refused. Names shown in the UI and in alerts are checked for invisible and reordering characters; emoji presentation selectors are kept.
 
 
 ## Updating

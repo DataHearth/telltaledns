@@ -626,6 +626,47 @@ async fn t8_2_mikrotik_names_drop_control_characters() {
     );
 }
 
+/// REQ: T8.2, FLT-006 (ADR-224) — a name is also checked with the rule shared by every name shown in
+/// the UI and in alerts (`routers::pushed::hides_text`): the characters that hide or reorder text
+/// (zero-width and direction marks, the soft hyphen, variation selectors other than the emoji
+/// presentation selectors, tag characters, private use) are dropped, as control characters are; a
+/// name of nothing else is no name and the host name stands in for a comment that was; names in other
+/// scripts and the emoji presentation selector are kept.
+#[tokio::test]
+async fn t8_2_mikrotik_names_drop_hidden_characters() {
+    let lease = |n: u8, comment: Option<&str>, host: Option<&str>| {
+        let mut l = bound(usize::from(n));
+        if let Some(c) = comment {
+            l["comment"] = c.into();
+        }
+        if let Some(h) = host {
+            l["host-name"] = h.into();
+        }
+        l
+    };
+    let rows = [
+        lease(0, Some("De\u{200b}sk\u{202e} la\u{ad}mp\u{e000}"), None),
+        lease(1, Some("Dad's phone \u{2764}\u{fe0f}"), None),
+        lease(2, Some("\u{200b}\u{feff}\u{2066}"), Some("host-\u{200d}2")),
+        lease(3, None, Some("\u{e0001}\u{fe00}\u{f0000}")),
+        lease(4, Some("Ноутбук"), Some("laptop")),
+        lease(5, Some("\u{180e}\u{3164}TV\u{fff9}"), None),
+    ];
+    let fake = poll_fake(PASS, 200, answer(&rows)).await;
+    let names: Vec<Option<String>> = fake.result.unwrap().now.into_iter().map(|d| d.2).collect();
+    assert_eq!(
+        names,
+        [
+            Some("Desk lamp".to_owned()),
+            Some("Dad's phone \u{2764}\u{fe0f}".to_owned()),
+            Some("host-2".to_owned()),
+            None,
+            Some("Ноутбук".to_owned()),
+            Some("TV".to_owned()),
+        ]
+    );
+}
+
 /// `n` bound and `n` offline static leases for router `r` (0..), at addresses of 15 characters
 /// (200.2rr.1xx.1yy), each with the MAC `mac(k)` and the name `name(k)` (`k` unique across routers).
 fn rows_at_every_cap(

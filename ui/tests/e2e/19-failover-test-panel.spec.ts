@@ -3,7 +3,9 @@
 // has several, how long, Probes only) that runs the dry run when it opens and each time a choice changes and shows the server's preview
 // and checks as it composed them; Start test sends the test once; a bar at the top of the page shows the server's status line with End
 // test now, and the page reads the test every 2 s only while one runs; when it ends the result (the server's summary, the verdict, a
-// table per upstream and the probes) stays until it is dismissed. The failover routes are stubbed in most tests (the stub keeps the test
+// table per upstream and the probes) stays until it is dismissed, and a dismissed result stays dismissed when the page is left and opened
+// again or reloaded. While the panel is open the dry run is asked again every 10 s; an answer to an earlier choice that comes late is
+// dropped; server text with markup stays text. The failover routes are stubbed in most tests (the stub keeps the test
 // a state machine and counts every call); one test runs against the real server's dry run. The pseudo locale leaves no English text and
 // the page fits 360 px. Expects the admin 1-ui.spec.ts leaves; run alone, the first `beforeAll` makes it (as 18-backup-upstreams.spec.ts
 // does). What the file makes it removes again.
@@ -143,6 +145,10 @@ type Stub = {
   dry?: (b: Body, node: string) => Problem | Record<string, unknown> | undefined;
   /** What a start says instead of starting. */
   start?: (b: Body, node: string) => Problem | undefined;
+  /** A dry run is answered only when what this returns is settled (`nth`: the dry runs so far, this one counted, from 1): a late answer. */
+  hold?: (b: Body, node: string, nth: number) => Promise<void> | undefined;
+  /** What the status line of a read says instead of the stub's own. */
+  statusLine?: string;
   /** The seconds the status line of the next read says; each read takes 2 off. */
   left: number;
   gets: () => Call[];
@@ -155,7 +161,7 @@ const problem = (p: Problem) => ({ type: 'about:blank', title: 'Refused', ...p }
 /** The three calls of `/api/v1/nodes/{id}/failover-test`, answered the way the server does: a dry run says what it would do (it is a 200
  * also when a check fails), a start puts the test on the node (the next read shows it), an end returns the result and moves it to the
  * results. */
-async function stubFailover(page: Page, over: Partial<Pick<Stub, 'active' | 'recent' | 'dry' | 'start'>> = {}): Promise<Stub> {
+async function stubFailover(page: Page, over: Partial<Pick<Stub, 'active' | 'recent' | 'dry' | 'start' | 'hold' | 'statusLine'>> = {}): Promise<Stub> {
   const s: Stub = {
     calls: [], active: null, recent: [], left: 60,
     gets: () => s.calls.filter((c) => c.method === 'GET'),
@@ -179,7 +185,7 @@ async function stubFailover(page: Page, over: Partial<Pick<Stub, 'active' | 'rec
     // A test runs on one node: a read of another says none.
     const here = s.active && (s.active.at === undefined || s.active.at === call.node) ? s.active : null;
     if (call.method === 'GET') {
-      const a = here ? { ...running(here), statusLine: `Failover test on ${NODE}: ${here.group}, ${s.left} s left.`, secondsLeft: s.left } : null;
+      const a = here ? { ...running(here), statusLine: s.statusLine ?? `Failover test on ${NODE}: ${here.group}, ${s.left} s left.`, secondsLeft: s.left } : null;
       s.left = Math.max(0, s.left - 2);
       return reply(route, 200, { node: NODE, active: a, recent: s.recent });
     }
@@ -192,6 +198,7 @@ async function stubFailover(page: Page, over: Partial<Pick<Stub, 'active' | 'rec
     }
     const b = body as Body;
     if (call.dry) {
+      await s.hold?.(b, call.node, s.dries().length);
       const out = s.dry?.(b, call.node);
       if (out && 'status' in out) return reply(route, out.status as number, problem(out as Problem));
       return reply(route, 200, out ?? startOf(b, true));
@@ -334,6 +341,23 @@ test('ups_014 the button opens a panel with the groups that have backups, the le
   await expect(page.getByRole('button', { name: 'Start test', exact: true })).toBeEnabled();
 });
 
+test('ups_014 the opener says whether the panel is open, and the lengths are one radio group named like the button', async ({ page }) => {
+  await stubFailover(page);
+  await open(page);
+  await expect(button(page)).toHaveAttribute('aria-expanded', 'false');
+  await button(page).click();
+  await expect(button(page)).toHaveAttribute('aria-expanded', 'true');
+  const lengths = panel(page).getByRole('radiogroup', { name: 'Test failover', exact: true });
+  await expect(lengths).toBeVisible();
+  await expect(lengths.getByRole('radio')).toHaveCount(4);
+  await expect(lengths.getByRole('radio', { name: '1m', exact: true })).toBeChecked();
+  // The panel is the group with that name; the lengths are inside it, and nothing else is a radio.
+  await expect(panel(page).getByRole('radio')).toHaveCount(4);
+  await button(page).click();
+  await expect(panel(page)).toHaveCount(0);
+  await expect(button(page)).toHaveAttribute('aria-expanded', 'false');
+});
+
 test('ups_014 a new choice of group, length or Probes only sends a new dry run with it', async ({ page }) => {
   const s = await stubFailover(page);
   await open(page);
@@ -430,6 +454,58 @@ test("ups_014 a start the server refuses shows its text, starts nothing and show
   await expect(panel(page).getByRole('alert')).toHaveCount(0);
 });
 
+// A dry run is asked for one set of choices. The answer to an earlier set that comes late, a preview or a refusal, is dropped.
+const lateAnswers: [string, (b: Body) => Problem | Record<string, unknown>][] = [
+  [
+    'preview',
+    (b) => ({ ...startOf(b, true), checks: [CHECKS[0], CHECKS[1], { ...CHECKS[2], ok: false, detail: 'A regular upstream of the group does not answer: router.' }, CHECKS[3]] }),
+  ],
+  ['refusal', () => ({ status: 422, code: 'failover_test_request', detail: 'the late refusal of an earlier choice', hint: 'Not for this choice.' })],
+];
+for (const [what, late] of lateAnswers) {
+  test(`ups_014 the ${what} that a dry run for an earlier choice sends late is dropped`, async ({ page }) => {
+    let release!: () => void;
+    const gate = new Promise<void>((done) => (release = done));
+    // The dry run for 1 minute (what the panel asks when it opens) waits; the one for 2 minutes is answered at once.
+    const s = await stubFailover(page, { hold: (b) => (b.forSecs === 60 ? gate : undefined), dry: (b) => (b.forSecs === 60 ? late(b) : undefined) });
+    // The page notes each answer it has read, once the reading is done: the late answer has been handled when the second dry run is in.
+    await page.addInitScript(() => {
+      const read: string[] = [];
+      (window as unknown as { __read: string[] }).__read = read;
+      const text = Response.prototype.text;
+      Response.prototype.text = async function (this: Response) {
+        const v = await text.call(this);
+        read.push(this.url);
+        return v;
+      };
+    });
+    await open(page);
+    await button(page).click();
+    await panel(page).getByRole('radio', { name: '2m', exact: true }).check();
+    const preview = page.getByTestId('failover-preview');
+    const start = page.getByRole('button', { name: 'Start test', exact: true });
+    await expect(preview).toContainText('For 120 seconds');
+    await expect(start).toBeEnabled();
+    expect(s.dries().map((c) => c.body?.forSecs)).toEqual([60, 120]);
+    // Let the answer that waits through, and wait until the page has read it (the answer for 2 minutes was the first dry run read).
+    const dryReads = () => (window as unknown as { __read: string[] }).__read.filter((u) => u.includes('dryRun=true')).length;
+    expect(await page.evaluate(dryReads)).toBe(1);
+    release();
+    await page.waitForFunction((n) => (window as unknown as { __read: string[] }).__read.filter((u) => u.includes('dryRun=true')).length >= n, 2);
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 0)));
+    // The page still shows the answer for 2 minutes: its preview, every check holding, no refusal, and Start test on. No check waits: a
+    // wrong answer would be put right by the page's own 10 s turn, and the test must not wait for that.
+    const now = { timeout: 500 };
+    await expect(preview).toContainText('For 120 seconds', now);
+    await expect(preview).not.toContainText('For 60 seconds', now);
+    await expect(page.getByTestId('failover-check')).toHaveCount(CHECKS.length, now);
+    await expect(page.getByTestId('failover-check').filter({ hasText: '✗' })).toHaveCount(0, now);
+    await expect(panel(page).getByRole('alert')).toHaveCount(0, now);
+    await expect(start).toBeEnabled(now);
+    expect(s.starts()).toEqual([]);
+  });
+}
+
 // ---- Start test, the bar, the poll, End test now
 
 test('ups_014 Start test sends the test once also when it is clicked twice at once, and the bar shows the status line', async ({ page }) => {
@@ -465,31 +541,35 @@ async function clocked(page: Page) {
   await page.goto('/#/upstreams');
   await page.reload();
 }
-/** The reads that were sent have reached the stub (the number has not changed over a round trip and a short while), and how many there are. */
-async function calm(page: Page, s: Stub) {
+/** The calls that were sent have reached the stub (`count` has not changed over a round trip and a short while), and how many there are. */
+async function steady(page: Page, count: () => number) {
   let n = -1;
-  for (let again = 0; again < 20 && n !== s.gets().length; again++) {
-    n = s.gets().length;
+  for (let again = 0; again < 20 && n !== count(); again++) {
+    n = count();
     await settle(page);
     await page.waitForTimeout(40);
   }
   return n;
 }
+/** The same for the reads. */
+const calm = (page: Page, s: Stub) => steady(page, () => s.gets().length);
 /** Stops the clock once the reads that were made have come back, and says how many there were. */
 async function quiet(page: Page, s: Stub) {
   await page.clock.pauseAt(Date.now() + 1000);
   return calm(page, s);
 }
-/** Moves the clock in steps of 100 ms until the page reads, and says how many reads there are then. A timer of the poll is set when a
- * read has come back, so the next read is 2000 ms of the clock after the step in which the last one came back. */
-async function untilRead(page: Page, s: Stub, from: number) {
-  for (let step = 0; step < 30; step++) {
-    await page.clock.runFor(100);
-    const n = await calm(page, s);
+/** Moves the clock in steps (100 ms, at most 30) until `count` is more than `from`, and says what it is then. A timer of the poll is set
+ * when a read has come back, so the next read is 2000 ms of the clock after the step in which the last one came back. */
+async function untilMore(page: Page, count: () => number, from: number, step = 100, steps = 30) {
+  for (let i = 0; i < steps; i++) {
+    await page.clock.runFor(step);
+    const n = await steady(page, count);
     if (n > from) return n;
   }
-  throw new Error('the page made no read in 3 s of the clock');
+  throw new Error(`the page made no new call in ${step * steps} ms of the clock`);
 }
+/** The same until the page reads. */
+const untilRead = (page: Page, s: Stub, from: number) => untilMore(page, () => s.gets().length, from);
 async function slowly(page: Page, s: Stub) {
   await clocked(page);
   await expect(bar(page)).toContainText('s left');
@@ -557,15 +637,107 @@ test('ups_014 no read is sent after the page is left, while a test runs', async 
   expect(s.calls, 'no call to the failover test after the page was left').toHaveLength(left);
 });
 
-test('ups_014 End test now sends the DELETE and shows the result with its summary, the verdict and the probes', async ({ page }) => {
+test('ups_014 while the panel is open the dry run is asked again every 10 s, so a check that has come right turns Start test on, and nothing is asked once it is closed', async ({ page }) => {
+  let healed = false;
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  const failing = { ...CHECKS[2], ok: false, detail: 'A regular upstream of the group does not answer: router.' };
+  // A router that is not up when the panel opens and is up a while later. The second dry run (the first of the page's rhythm) waits, to see
+  // what the panel shows meanwhile.
+  const s = await stubFailover(page, {
+    dry: (b) => (healed ? undefined : { ...startOf(b, true), checks: [CHECKS[0], CHECKS[1], failing, CHECKS[3]] }),
+    hold: (_b, _node, nth) => (nth === 2 ? gate : undefined),
+  });
+  await clocked(page);
+  await button(page).click();
+  const checks = page.getByTestId('failover-check');
+  const start = page.getByRole('button', { name: 'Start test', exact: true });
+  await expect(checks.nth(2)).toContainText(failing.detail);
+  await expect(start).toBeDisabled();
+  await quiet(page, s);
+  const dries = () => s.dries().length;
+  expect(dries()).toBe(1);
+  healed = true;
+  // The next turn of the page's rhythm asks again, with the same choices (10 s: far past the 2 s of a running test).
+  await untilMore(page, dries, 1, 500, 25);
+  expect(s.dries().map((c) => c.body)).toEqual([
+    { group: GROUP, forSecs: 60, probesOnly: false, reason: REASON },
+    { group: GROUP, forSecs: 60, probesOnly: false, reason: REASON },
+  ]);
+  // While that answer is on its way the panel keeps what it showed: the preview stays, and so do the check that fails and Start test off.
+  await expect(page.getByTestId('failover-preview')).toBeVisible();
+  await expect(checks.nth(2)).toContainText(failing.detail);
+  await expect(start).toBeDisabled();
+  release();
+  await expect(checks.nth(2)).toContainText(CHECKS[2].detail);
+  await expect(page.getByTestId('failover-check').filter({ hasText: '✗' })).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  // The rhythm is 10 s: 9999 ms of the clock after that answer ask nothing, 1 ms more asks once.
+  const n = await steady(page, dries);
+  expect(n).toBe(2);
+  await page.clock.runFor(9999);
+  expect(await steady(page, dries)).toBe(n);
+  await page.clock.runFor(1);
+  await expect.poll(dries).toBe(n + 1);
+  // Closed, the panel asks nothing, however long the page stays; the page's own reads go on (the control).
+  await button(page).click();
+  await expect(panel(page)).toHaveCount(0);
+  const asked = await steady(page, dries);
+  const reads = await calm(page, s);
+  await page.clock.runFor(60_000);
+  await expect.poll(() => s.gets().length).toBeGreaterThan(reads);
+  await settle(page);
+  expect(dries(), 'no dry run after the panel was closed').toBe(asked);
+});
+
+test('ups_014 dismissed results stay dismissed when the page is left and opened again or reloaded, and a newer result is shown', async ({ page }) => {
+  const s = await stubFailover(page, { recent: [resultOf()] });
+  await clocked(page);
+  await expect(result(page)).toHaveCount(1);
+  await result(page).getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(result(page)).toHaveCount(0);
+  // Leave the page and come back: the node still lists the result, the page reads it again on the way in, and shows nothing.
+  await page.evaluate(() => {
+    location.hash = '#/rules';
+  });
+  await expect(page.getByRole('heading', { name: 'Quick rules' }).first()).toBeVisible();
+  await expect(page.getByTestId('failover')).toHaveCount(0);
+  const left = await calm(page, s);
+  await page.evaluate(() => {
+    location.hash = '#/upstreams';
+  });
+  await expect(button(page)).toBeVisible();
+  await expect.poll(() => s.gets().length).toBeGreaterThan(left);
+  await calm(page, s);
+  await expect(result(page)).toHaveCount(0);
+  // A reload of the page is the same browser tab: still dismissed.
+  const reloaded = await calm(page, s);
+  await page.reload();
+  await expect(button(page)).toBeVisible();
+  await expect.poll(() => s.gets().length).toBeGreaterThan(reloaded);
+  await calm(page, s);
+  await expect(result(page)).toHaveCount(0);
+  // A newer result is another id: the node lists it first, and the next turn of the poll shows it (the dismissed one stays away).
+  s.recent = [resultOf({ id: 'ft2', summary: 'A newer result.' }), resultOf()];
+  await quiet(page, s);
+  await page.clock.runFor(10_000);
+  await expect(result(page)).toHaveCount(1);
+  await expect(result(page).getByTestId('failover-summary')).toHaveText('A newer result.');
+});
+
+test('ups_014 End test now sends the DELETE, reads the node again at once and shows the result with its summary, the verdict and the probes', async ({ page }) => {
   const s = await stubFailover(page, { active: { id: 'ft1', group: GROUP } });
-  await open(page);
+  // On the fake clock, stopped: no timer of the page can read the node, so a read after the click is the page's own answer to it.
+  await clocked(page);
   await expect(bar(page)).toBeVisible();
   await expect(result(page)).toHaveCount(0);
+  const reads = await quiet(page, s);
   await bar(page).getByRole('button', { name: 'End test now', exact: true }).click();
   await expect(result(page)).toBeVisible();
   expect(s.ends()).toEqual([{ method: 'DELETE', node: 'local', dry: false, body: undefined }]);
-  await expect(bar(page)).toHaveCount(0);
+  // The bar goes with that read, not with the next turn of the poll (it cannot come: the clock is stopped).
+  await expect(bar(page)).toHaveCount(0, { timeout: 2000 });
+  expect(s.gets().length, 'a read after the DELETE').toBeGreaterThan(reads);
   const summary = resultOf().summary;
   await expect(result(page).getByTestId('failover-summary')).toHaveText(summary);
   await expect(result(page).getByTestId('failover-verdict')).toHaveText('partly');
@@ -617,6 +789,67 @@ test('ups_014 a result of a test that ended a minute ago is shown when the page 
   await open(page);
   await expect(bar(page)).toHaveCount(0);
   await expect(result(page).getByTestId('failover-summary')).toHaveText('A fresh result of a minute ago.');
+});
+
+test('ups_014 the frame of a result follows its verdict: passed is green, partly amber, failed red, and no probes is plain', async ({ page }) => {
+  const s = await stubFailover(page);
+  await open(page);
+  await expect(button(page)).toBeVisible();
+  for (const [verdict, frame] of [
+    ['passed', 'ok'],
+    ['partly', 'warn'],
+    ['failed', 'bad'],
+    ['no_probes', ''],
+  ] as const) {
+    s.recent = [resultOf({ id: `v-${verdict}`, verdict })];
+    await page.reload();
+    await expect(result(page)).toBeVisible();
+    await expect(result(page).getByTestId('failover-verdict')).toHaveText(verdict);
+    const classes = ((await result(page).getAttribute('class')) ?? '').split(/\s+/);
+    for (const c of ['ok', 'warn', 'bad']) expect(classes.includes(c), `${verdict}: "${c}" in the frame "${classes.join(' ')}"`).toBe(c === frame);
+  }
+});
+
+test('ups_014 text the server sends stays text: markup in the preview, a check, the status line, the summary and a name is shown as it is', async ({ page }) => {
+  const img = '<img src=x onerror="window.__failoverMarkup=1">';
+  const loud = '<b>loud</b> <i>slanted</i> <u>under</u>';
+  const marked = (what: string) => `${img} ${what} ${loud}`;
+  await stubFailover(page, {
+    active: { id: 'ft1', group: GROUP },
+    statusLine: marked('status'),
+    recent: [resultOf({ id: 'ft0', summary: marked('summary'), probeResults: [{ backup: img, ms: 5, result: '<u>ok</u>' }], upstreams: [upstream({ name: loud, won: 1 })] })],
+    dry: (b) => ({ ...startOf(b, true), preview: marked('preview'), checks: [{ code: 'maintenance', ok: true, detail: marked('check') }, ...CHECKS.slice(1)] }),
+  });
+  await open(page);
+  await button(page).click();
+  await expect(page.getByTestId('failover-status')).toHaveText(marked('status'));
+  await expect(page.getByTestId('failover-summary')).toHaveText(marked('summary'));
+  await expect(page.getByTestId('failover-preview').locator('p')).toHaveText(marked('preview'));
+  await expect(page.getByTestId('failover-check').first()).toContainText(marked('check'));
+  await expect(page.getByTestId('failover-probe')).toContainText(img);
+  await expect(page.getByTestId('failover-upstreams')).toContainText(loud);
+  // Text: none of it became an element, and nothing ran.
+  await expect(page.getByTestId('failover').locator('img, b, i, u')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__failoverMarkup)).toBeUndefined();
+});
+
+test('ups_014 the focus is on the Test failover button after Start test, End test now and Dismiss, not on the page', async ({ page }) => {
+  await stubFailover(page);
+  await open(page);
+  await button(page).click();
+  await expect(page.getByTestId('failover-preview')).toBeVisible();
+  await page.getByRole('button', { name: 'Start test', exact: true }).click();
+  await expect(bar(page)).toBeVisible();
+  await expect(panel(page)).toHaveCount(0);
+  await expect(button(page), 'after Start test').toBeFocused();
+  // The pressed button goes with its bar, and then with its result: the focus does not fall to the page.
+  await bar(page).getByRole('button', { name: 'End test now', exact: true }).click();
+  await expect(result(page)).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+  await expect(button(page), 'after End test now').toBeFocused();
+  await result(page).getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(result(page)).toHaveCount(0);
+  await expect(button(page), 'after Dismiss').toBeFocused();
 });
 
 test('ups_014 the node choice is there only with several nodes that can run a test, and the id of the one chosen is in every path', async ({ page }) => {
@@ -684,7 +917,7 @@ test("ups_014 against the real server the panel shows the server's own preview a
   expect(json.checks.every((c: { ok: boolean }) => c.ok)).toBe(true);
   await expect(page.getByRole('button', { name: 'Start test', exact: true })).toBeEnabled();
   expect(seen.filter((l) => !l.startsWith('GET') && !l.includes('dryRun=true'))).toEqual([]);
-  // A choice goes to the real server too: a group that has no backup is refused there, the page shows its words.
+  // A choice goes to the real server too: the dry run for 2 minutes comes back with its own preview.
   await panel(page).getByRole('radio', { name: '2m', exact: true }).check();
   await expect(preview.locator('p')).toContainText('For 120 seconds');
 });

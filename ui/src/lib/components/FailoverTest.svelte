@@ -1,8 +1,32 @@
+<script module lang="ts">
+  // REQ: UPS-014, API-004 (ADR-277, T44.8) — the results dismissed in this browser tab, by id. They live as long as the page (leaving the
+  // Upstreams page and coming back finds them) and in `sessionStorage` (a reload finds them too); a browser that keeps nothing keeps
+  // them for the page only.
+  const DISMISSED = 'telltale.failoverDismissed';
+  function remembered(): string[] {
+    try {
+      const v: unknown = JSON.parse(sessionStorage.getItem(DISMISSED) ?? '[]');
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  const dismissed = new Set<string>(remembered());
+  function remember() {
+    try {
+      sessionStorage.setItem(DISMISSED, JSON.stringify([...dismissed].slice(-20)));
+    } catch {
+      // Not kept: the set above still holds for the page.
+    }
+  }
+</script>
+
 <script lang="ts">
   // REQ: UPS-014, API-004 (ADR-277, T44.8) — an admin starts a timed failover test of a group's backups from the Upstreams page: the
-  // panel runs the dry run when it opens and each time a choice changes and shows the server's preview and checks as it composed
-  // them; a bar shows the running test (the server's status line) with End test now; when it ends the result stays until it is
-  // dismissed. Everything the server composes (preview, checks, status line, summary, verdict) is shown as it sent it.
+  // panel runs the dry run when it opens, each time a choice changes and on the page's own rhythm, and shows the server's preview and
+  // checks as it composed them; a bar shows the running test (the server's status line) with End test now; when it ends the result
+  // stays until it is dismissed. Everything the server composes (preview, checks, status line, summary, verdict) is shown as it sent it.
+  import { tick } from 'svelte';
   import { api, type S } from '../api';
   import { duration, ms, num } from '../format';
   import { own, tr } from '../i18n';
@@ -53,7 +77,6 @@
   let readError = $state<unknown>(null);
   const watched = new Set<string>(['local']);
   const seen = new Set<string>();
-  const dismissed = new Set<string>();
   const running = $derived(Object.entries(states).flatMap(([at, s]) => (s.active ? [{ at, test: s.active }] : [])));
   const shown = $derived(Object.values(finished).sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended)));
 
@@ -79,8 +102,14 @@
     readError = failed;
   }
   // Every 2 s while a test is shown as running, else with the page's own rhythm (a boolean: the timer is set again only when it flips).
+  // Each turn reads the nodes and, while the panel is open, asks the dry run again: a check that has come right since the panel opened
+  // turns Start test on without a new choice.
   const fast = $derived(running.length > 0);
-  $effect(() => poll(load, fast ? 2000 : 10_000));
+  async function turn() {
+    await load();
+    if (open) ask(true);
+  }
+  $effect(() => poll(turn, fast ? 2000 : 10_000));
 
   function watch(at: string) {
     if (watched.has(at)) return;
@@ -88,25 +117,35 @@
     void load();
   }
 
-  // The dry run: when the panel opens and whenever a choice changes (the answer to an earlier choice that comes late is dropped).
+  // The dry run: when the panel opens and whenever a choice changes the question (the old answer goes at once); the page's rhythm asks the
+  // same question again (`again`) and keeps the old answer until the new one comes. The answer to an earlier question that comes late
+  // is dropped, a preview and a refusal alike.
   let asked = 0;
-  $effect(() => {
-    if (!open) return;
+  function ask(again: boolean) {
     const body = request();
     const at = node;
     const mine = ++asked;
-    preview = null;
-    previewError = null;
-    startError = null;
-    watch(at);
+    if (!again) {
+      preview = null;
+      previewError = null;
+      startError = null;
+      watch(at);
+    }
     api.startFailoverTest(at, body, true).then(
       (r) => {
-        if (mine === asked) preview = r;
+        if (mine !== asked) return;
+        preview = r;
+        previewError = null;
       },
       (e) => {
-        if (mine === asked) previewError = e;
+        if (mine !== asked) return;
+        preview = null;
+        previewError = e;
       },
     );
+  }
+  $effect(() => {
+    if (open) ask(false);
   });
 
   let nodesRead = false;
@@ -134,21 +173,31 @@
         startError = e;
       }
     });
+  /** The button that was pressed goes with its bar or its result: the focus moves to the opener, not to the page. */
+  async function refocus(from: Element | null) {
+    await tick();
+    if (from && !from.isConnected) opener?.focus();
+  }
   const endNow = (at: string) =>
     ending.run(async () => {
+      const from = document.activeElement;
       try {
         const r = await api.endFailoverTest(at);
-        dismissed.delete(r.id);
+        if (dismissed.delete(r.id)) remember();
         finished[r.id] = r;
         await load();
       } catch (e) {
         await load();
         readError = e;
       }
+      await refocus(from);
     });
   function dismiss(id: string) {
+    const from = document.activeElement;
     dismissed.add(id);
+    remember();
     delete finished[id];
+    void refocus(from);
   }
 </script>
 
@@ -160,7 +209,8 @@
     </div>
   {/each}
   {#each shown as r (r.id)}
-    <div class="notice ok result" role="status" data-testid="failover-result">
+    {@const frame = (r.verdict && own(tone, r.verdict)) || ''}
+    <div class="notice {frame} result" role="status" data-testid="failover-result">
       <p data-testid="failover-summary">{r.summary}</p>
       <div class="row small">
         {#if r.verdict}<span class="badge {own(tone, r.verdict) ?? ''}" translate="no" data-testid="failover-verdict">{r.verdict}</span>{/if}
@@ -207,7 +257,7 @@
           </label>
         {/if}
       </div>
-      <div class="row presets">
+      <div class="row presets" role="radiogroup" aria-label={t('Test failover')}>
         {#each LENGTHS as s (s)}
           <label class="seg-item"><input type="radio" name="failover-secs" value={s} bind:group={secs} /> {duration(s)}</label>
         {/each}

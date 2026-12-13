@@ -1296,7 +1296,8 @@ pub struct UpstreamInfo {
     /// Groups it belongs to.
     pub groups: Vec<String>,
     /// REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the
-    /// group has a closed circuit breaker. Never the same group as in `groups`.
+    /// group has a closed circuit breaker (except during a failover test, ADR-277). Never the same
+    /// group as in `groups`.
     pub backup_groups: Vec<String>,
     /// Circuit breaker: `closed` (healthy), `open` (benched), or `half_open` (probing).
     pub breaker: String,

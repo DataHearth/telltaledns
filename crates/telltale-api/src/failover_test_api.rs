@@ -91,7 +91,8 @@ pub(crate) struct DryRun {
 /// answers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.
 /// `probesOnly` runs only those lookups: no group changes its order and no household name
 /// moves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a
-/// configuration change. Needs the admin role; audit-logged as `failover_test.start`.
+/// configuration change. Needs the admin role (agent tools: the permission `ops:failover_test`,
+/// which no API token has by default); audit-logged as `failover_test.start`.
 #[utoipa::path(post, path = "/api/v1/nodes/{id}/failover-test", tag = "system", operation_id = "failover_test_start",
     params(("id" = String, Path, description = "`local`, or a node's ID, site, or pod name."), DryRun),
     request_body = FailoverTestRequest,
@@ -230,8 +231,8 @@ pub fn end_entry(r: &FailoverTestResult, requested: Option<&str>) -> serde_json:
 /// End a node's failover test early.
 ///
 /// The group asks its upstreams in the usual order again at once, and the result is returned (and
-/// kept with the last five on the node). 404 when no test runs there. Needs the admin role;
-/// audit-logged as `failover_test.end`.
+/// kept with the last five on the node). 404 when no test runs there. Needs the admin role (agent
+/// tools: the permission `ops:failover_test`); audit-logged as `failover_test.end`.
 #[utoipa::path(delete, path = "/api/v1/nodes/{id}/failover-test", tag = "system", operation_id = "failover_test_end",
     params(("id" = String, Path, description = "`local`, or a node's ID, site, or pod name.")),
     responses(
@@ -269,7 +270,7 @@ async fn end(
 /// The running test (its group, the backups and regular upstreams, the seconds left, who started
 /// it, how many names the backups have answered so far, and the probes that have come back with
 /// what they come to), and the last five results the node kept in memory, newest first (a restart
-/// clears them).
+/// clears them). Any signed-in user can read it (agent tools: `analytics:read`).
 #[utoipa::path(get, path = "/api/v1/nodes/{id}/failover-test", tag = "system", operation_id = "failover_test_status",
     params(("id" = String, Path, description = "`local`, or a node's ID, site, or pod name.")),
     responses(

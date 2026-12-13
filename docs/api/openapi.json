@@ -5849,7 +5849,7 @@
           "system"
         ],
         "summary": "The failover test running on a node, and the last results.",
-        "description": "The running test (its group, the backups and regular upstreams, the seconds left, who started\nit, how many names the backups have answered so far, and the probes that have come back with\nwhat they come to), and the last five results the node kept in memory, newest first (a restart\nclears them).",
+        "description": "The running test (its group, the backups and regular upstreams, the seconds left, who started\nit, how many names the backups have answered so far, and the probes that have come back with\nwhat they come to), and the last five results the node kept in memory, newest first (a restart\nclears them). Any signed-in user can read it (agent tools: `analytics:read`).",
         "operationId": "failover_test_status",
         "parameters": [
           {
@@ -5900,7 +5900,7 @@
           "system"
         ],
         "summary": "Start a failover test of an upstream group on a node.",
-        "description": "For `forSecs` (15 to 300, default 60) the `group` asks its backup upstreams first, in the\norder they are listed, and its regular upstreams only when a backup is slow or fails. The\nnames this node looks up through that group go to its backups meanwhile, and the answers it\ngives are cached as usual. Nothing is saved to the configuration; the test ends by itself,\nwhen it is ended, when the node enters maintenance, or when the upstream, group, route, or\nlistener settings change, and a restart ends it. Refused (409 `failover_test_refused`, the\nfailing checks in the detail) while the node is in maintenance, a regular upstream of the group\nhas an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while\none runs on the node; 422 `failover_test_request` for an unknown group, a group without\nbackup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the\npreview without starting anything or asking anyone. Unless `probes` is false, the node also\nasks each backup directly for lookups of made-up names under `example.com` (at most 3 per\nbackup and 6 in all, the first at the start and the rest spread over the time) and judges the\nanswers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.\n`probesOnly` runs only those lookups: no group changes its order and no household name\nmoves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a\nconfiguration change. Needs the admin role; audit-logged as `failover_test.start`.",
+        "description": "For `forSecs` (15 to 300, default 60) the `group` asks its backup upstreams first, in the\norder they are listed, and its regular upstreams only when a backup is slow or fails. The\nnames this node looks up through that group go to its backups meanwhile, and the answers it\ngives are cached as usual. Nothing is saved to the configuration; the test ends by itself,\nwhen it is ended, when the node enters maintenance, or when the upstream, group, route, or\nlistener settings change, and a restart ends it. Refused (409 `failover_test_refused`, the\nfailing checks in the detail) while the node is in maintenance, a regular upstream of the group\nhas an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while\none runs on the node; 422 `failover_test_request` for an unknown group, a group without\nbackup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the\npreview without starting anything or asking anyone. Unless `probes` is false, the node also\nasks each backup directly for lookups of made-up names under `example.com` (at most 3 per\nbackup and 6 in all, the first at the start and the rest spread over the time) and judges the\nanswers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.\n`probesOnly` runs only those lookups: no group changes its order and no household name\nmoves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a\nconfiguration change. Needs the admin role (agent tools: the permission `ops:failover_test`,\nwhich no API token has by default); audit-logged as `failover_test.start`.",
         "operationId": "failover_test_start",
         "parameters": [
           {
@@ -6000,7 +6000,7 @@
           "system"
         ],
         "summary": "End a node's failover test early.",
-        "description": "The group asks its upstreams in the usual order again at once, and the result is returned (and\nkept with the last five on the node). 404 when no test runs there. Needs the admin role;\naudit-logged as `failover_test.end`.",
+        "description": "The group asks its upstreams in the usual order again at once, and the result is returned (and\nkept with the last five on the node). 404 when no test runs there. Needs the admin role (agent\ntools: the permission `ops:failover_test`); audit-logged as `failover_test.end`.",
         "operationId": "failover_test_end",
         "parameters": [
           {
@@ -9917,7 +9917,7 @@
           "config"
         ],
         "summary": "Add or change an upstream group (ADR-069).",
-        "description": "The body has the same fields as `[[upstream_group]]` in `telltale.toml` (the name comes from the path),\ne.g. `{\"members\": [\"quad9\", \"cloudflare\"], \"strategy\": \"fastest\"}`. `backup` lists upstreams\nasked, in that order, only while no member has a closed circuit breaker: no backup gets a name\nwhile a regular member's breaker is closed, except while an operator has this group ask its\nbackups first for a failover test (ADR-277). A write that sets it warns about the nodes that run\nan earlier version, which refuse it. A name the config files use is overridden: this definition replaces theirs\nuntil it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole\nconfiguration is checked before anything is stored. On a node whose configuration comes from\nGit, the response's `toml` says what to add to the repository to keep the change.",
+        "description": "The body has the same fields as `[[upstream_group]]` in `telltale.toml` (the name comes from the path),\ne.g. `{\"members\": [\"quad9\", \"cloudflare\"], \"strategy\": \"fastest\"}`. `backup` lists upstreams\nasked, in that order, only while no member has a closed circuit breaker: no backup gets a name\nwhile a regular member's breaker is closed, except while an admin has this group ask its\nbackups first for a failover test (ADR-277). A write that sets it warns about the nodes that run\nan earlier version, which refuse it. A name the config files use is overridden: this definition replaces theirs\nuntil it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole\nconfiguration is checked before anything is stored. On a node whose configuration comes from\nGit, the response's `toml` says what to add to the repository to keep the change.",
         "operationId": "put_upstream_group",
         "parameters": [
           {
@@ -19533,7 +19533,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker. Never the same group as in `groups`."
+                  "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker (except during a failover test, ADR-277). Never the same\ngroup as in `groups`."
                 },
                 "breaker": {
                   "type": "string",
@@ -25271,7 +25271,7 @@
             "items": {
               "type": "string"
             },
-            "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker. Never the same group as in `groups`."
+            "description": "REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the\ngroup has a closed circuit breaker (except during a failover test, ADR-277). Never the same\ngroup as in `groups`."
           },
           "breaker": {
             "type": "string",

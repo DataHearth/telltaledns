@@ -397,7 +397,7 @@ impl Group {
         // its answer (a name it had to resolve itself) while the other is still waiting.
         let mut racing = self.racing();
         // REQ: UPS-013 (ADR-264) — the backups, only while no member has a closed breaker (no
-        // backup gets a name while a regular member's breaker is closed, except while an operator
+        // backup gets a name while a regular member's breaker is closed, except while an admin
         // has this group ask its backups first for a failover test (ADR-277)), and the member the
         // query leaves out counts by its own breaker.
         // REQ: UPS-014 (ADR-277) — a test holds the group on its backups whatever the members'

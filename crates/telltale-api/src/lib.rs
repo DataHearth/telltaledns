@@ -1439,8 +1439,8 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 .route_layer(from_fn(auth::routes::require_operator)),
         )
         // REQ: UPS-014 (ADR-277) — a failover test sends the group's names to its backups for a
-        // time, and is the node's own state, outside the configuration: admin (agent tools have
-        // no permission for it yet: they are refused).
+        // time, and is the node's own state, outside the configuration: admin (agent tools: the
+        // permission `ops:failover_test`, which only an admin's API token can hold).
         .merge(
             failover_test_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
                 .route_layer(from_fn(auth::routes::require_admin)),

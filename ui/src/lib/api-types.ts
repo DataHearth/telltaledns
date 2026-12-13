@@ -2125,7 +2125,7 @@ export interface paths {
          * @description The running test (its group, the backups and regular upstreams, the seconds left, who started
          *     it, how many names the backups have answered so far, and the probes that have come back with
          *     what they come to), and the last five results the node kept in memory, newest first (a restart
-         *     clears them).
+         *     clears them). Any signed-in user can read it (agent tools: `analytics:read`).
          */
         get: operations["failover_test_status"];
         put?: never;
@@ -2147,14 +2147,15 @@ export interface paths {
          *     answers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.
          *     `probesOnly` runs only those lookups: no group changes its order and no household name
          *     moves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a
-         *     configuration change. Needs the admin role; audit-logged as `failover_test.start`.
+         *     configuration change. Needs the admin role (agent tools: the permission `ops:failover_test`,
+         *     which no API token has by default); audit-logged as `failover_test.start`.
          */
         post: operations["failover_test_start"];
         /**
          * End a node's failover test early.
          * @description The group asks its upstreams in the usual order again at once, and the result is returned (and
-         *     kept with the last five on the node). 404 when no test runs there. Needs the admin role;
-         *     audit-logged as `failover_test.end`.
+         *     kept with the last five on the node). 404 when no test runs there. Needs the admin role (agent
+         *     tools: the permission `ops:failover_test`); audit-logged as `failover_test.end`.
          */
         delete: operations["failover_test_end"];
         options?: never;
@@ -3341,7 +3342,7 @@ export interface paths {
          * @description The body has the same fields as `[[upstream_group]]` in `telltale.toml` (the name comes from the path),
          *     e.g. `{"members": ["quad9", "cloudflare"], "strategy": "fastest"}`. `backup` lists upstreams
          *     asked, in that order, only while no member has a closed circuit breaker: no backup gets a name
-         *     while a regular member's breaker is closed, except while an operator has this group ask its
+         *     while a regular member's breaker is closed, except while an admin has this group ask its
          *     backups first for a failover test (ADR-277). A write that sets it warns about the nodes that run
          *     an earlier version, which refuse it. A name the config files use is overridden: this definition replaces theirs
          *     until it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole
@@ -7317,7 +7318,8 @@ export interface components {
             items: {
                 /**
                  * @description REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the
-                 *     group has a closed circuit breaker. Never the same group as in `groups`.
+                 *     group has a closed circuit breaker (except during a failover test, ADR-277). Never the same
+                 *     group as in `groups`.
                  */
                 backupGroups: string[];
                 /** @description Circuit breaker: `closed` (healthy), `open` (benched), or `half_open` (probing). */
@@ -9980,7 +9982,8 @@ export interface components {
         UpstreamInfo: {
             /**
              * @description REQ: UPS-013 (ADR-264) — groups that list it as a backup: asked only while no member of the
-             *     group has a closed circuit breaker. Never the same group as in `groups`.
+             *     group has a closed circuit breaker (except during a failover test, ADR-277). Never the same
+             *     group as in `groups`.
              */
             backupGroups: string[];
             /** @description Circuit breaker: `closed` (healthy), `open` (benched), or `half_open` (probing). */

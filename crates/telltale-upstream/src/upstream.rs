@@ -20,7 +20,7 @@ use crate::doh::Doh;
 use crate::doh3::Doh3;
 use crate::doq::Doq;
 use crate::endpoint::{Endpoint, Host, Protocol};
-use crate::health::{Finished, Health, OpenCause, Opened, Outcome};
+use crate::health::{Change, Finished, Health, MAX_BACKOFF, OpenCause, Outcome};
 use crate::tls::{TlsOptions, client_config, server_name};
 
 /// The question being forwarded, detached from the client's packet so it can move into
@@ -321,6 +321,10 @@ pub struct UpstreamOptions {
     /// (on by default; never for a self-probe). `false` leaves it out, for a resolver that drops
     /// queries carrying an EDNS option it doesn't know.
     pub loop_tag: bool,
+    /// REQ: UPS-006 (ADR-276) — `[[upstream]] max_backoff_secs`: the longest this upstream waits
+    /// before it is checked again once it is benched (the default, and the most, is 300 s; the
+    /// breaker holds it to 10 s ..= 300 s, [`Health::with_max_backoff`]).
+    pub max_backoff: Duration,
 }
 
 impl Default for UpstreamOptions {
@@ -346,6 +350,7 @@ impl Default for UpstreamOptions {
             doh_get: false,
             self_probe: false,
             loop_tag: true,
+            max_backoff: MAX_BACKOFF,
         }
     }
 }
@@ -732,7 +737,8 @@ impl Upstream {
             endpoint,
             timeout: opts.timeout,
             weight: opts.weight.max(1),
-            health: Health::default(),
+            // REQ: UPS-006 (ADR-276) — the only place a real upstream's health is built.
+            health: Health::default().with_max_backoff(opts.max_backoff),
             target,
             transport,
             ecs: opts.ecs.clone(),
@@ -779,14 +785,14 @@ impl Upstream {
             } else {
                 (Outcome::Timeout, t0.elapsed().max(self.attempt_timeout()))
             };
-            let opened = self.health.record_attempt(Finished {
+            let change = self.health.record_attempt(Finished {
                 outcome,
                 started: t0,
                 ended: Instant::now(),
                 latency,
                 probe,
             });
-            self.note_opening(opened, Instant::now());
+            self.note_change(change, Instant::now());
             return;
         }
         let _ = self
@@ -802,21 +808,36 @@ impl Upstream {
     /// REQ: OBS-011 (ADR-232) — one line when this upstream's breaker opens: which upstream,
     /// why, and for how long it stays open. A breaker that is already open, and one a failed
     /// probe opens again, add none: a line is an opening from closed.
-    fn note_opening(&self, opened: Option<Opened>, now: Instant) {
-        if let Some(o) = opened {
-            tracing::info!(
-                upstream = %self.name,
-                cause = o.cause.label(),
-                backoff_secs = o.backoff.as_secs(),
-                "upstream benched: its circuit breaker opened"
-            );
-            // REQ: UPS-002, UPS-006, UPS-008 (ADR-235) — when consecutive unexplained failures
-            // bench a DoQ upstream whose connection has shown no sign of life, close it now so
-            // the half-open probe opens a fresh connection instead of reusing the silent one.
-            if o.cause == OpenCause::Consecutive
-                && let Transport::Quic(doq) = &self.transport
-            {
-                doq.on_breaker_open(now);
+    ///
+    /// REQ: OBS-011, UPS-006 (ADR-276) — and one line when a probe closes it, naming the upstream
+    /// and nothing else, so that the time an upstream came back can be read without polling. It
+    /// follows the breaker as the opening line does: a line is a closing from half-open, so there
+    /// is at most one for each opening, and the first probe is 10 s after it at the soonest.
+    fn note_change(&self, change: Option<Change>, now: Instant) {
+        match change {
+            None => {}
+            Some(Change::Closed) => {
+                tracing::info!(
+                    upstream = %self.name,
+                    "upstream recovered: its circuit breaker closed"
+                );
+            }
+            Some(Change::Opened(o)) => {
+                tracing::info!(
+                    upstream = %self.name,
+                    cause = o.cause.label(),
+                    backoff_secs = o.backoff.as_secs(),
+                    "upstream benched: its circuit breaker opened"
+                );
+                // REQ: UPS-002, UPS-006, UPS-008 (ADR-235) — when consecutive unexplained
+                // failures bench a DoQ upstream whose connection has shown no sign of life, close
+                // it now so the half-open probe opens a fresh connection instead of reusing the
+                // silent one.
+                if o.cause == OpenCause::Consecutive
+                    && let Transport::Quic(doq) = &self.transport
+                {
+                    doq.on_breaker_open(now);
+                }
             }
         }
     }
@@ -986,7 +1007,7 @@ impl Upstream {
             latency,
             probe,
         };
-        let opened = if speculative {
+        let change = if speculative {
             self.health.record_speculative_attempt(finished)
         } else {
             self.health.record_attempt(finished)
@@ -1005,7 +1026,7 @@ impl Upstream {
                 self.health.consecutive_failures(),
             );
         }
-        self.note_opening(opened, finished.ended);
+        self.note_change(change, finished.ended);
         result
     }
 

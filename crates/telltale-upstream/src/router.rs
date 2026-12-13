@@ -389,6 +389,8 @@ fn build_upstreams<'c>(
             self_probe: false,
             // REQ: UPS-009 (ADR-192)
             loop_tag: u.loop_tag,
+            // REQ: UPS-006 (ADR-276) — the configuration key follows; until then the default.
+            max_backoff: crate::health::MAX_BACKOFF,
         };
         match Upstream::build(id, u.name.as_str(), ep, &opts, tls) {
             Ok(up) => {

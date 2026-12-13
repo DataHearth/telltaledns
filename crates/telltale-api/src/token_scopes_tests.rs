@@ -163,7 +163,9 @@ fn agt_004_each_permission_has_one_group_and_the_groups_follow_their_rule() {
 
 /// The descriptions are the labels of the checklist, so they say what the routes behind them show
 /// or do: the two read permissions that open names per device, the cache and a device's evidence
-/// say so; the ones that also delete, remove a node or change what balancers see say so.
+/// say so; the ones that also delete, remove a node or change what balancers see say so. Each
+/// phrase below is one area a permission opens (for `analytics:read`, the areas of the 38 routes
+/// `required()` sends to it), so a phrase taken out of a label turns this red.
 #[test]
 fn agt_004_descriptions_say_what_the_routes_behind_them_show_or_do() {
     let text = |id: &str| SCOPES.iter().find(|(n, ..)| *n == id).unwrap().1;
@@ -171,14 +173,43 @@ fn agt_004_descriptions_say_what_the_routes_behind_them_show_or_do() {
         (
             "analytics:read",
             &[
+                // statistics and the per-device views
                 "top lists",
                 "heatmaps and flows",
                 "also per device",
                 "names it asks most",
+                "how its queries are spaced",
+                "which nodes it asks",
+                "service levels",
+                "who spent the error budget",
+                // health, the cluster and the node
+                "health",
+                "cluster status",
+                "a comparison of the nodes",
+                "staged rollout",
+                "kept versions",
+                "version and update state",
+                "node information",
+                "network interfaces and addresses",
+                "probes of the DNS listeners",
+                "whether blocking is paused",
+                // the cache
                 "cache's busiest names",
+                "counters",
+                "what it holds for any named domain",
+                // findings and checks
+                "anomalies",
+                "new domains",
+                "names that look wrongly blocked",
+                "what the shadow lists would block",
+                "upstream answer checks",
+                "explain",
+                // devices, drills, markers
+                "what each device looks like",
                 "identity evidence",
                 "names and domains it looked up",
-                "drill and failover test results",
+                "drill and failover test results, running and past",
+                "change markers",
             ][..],
         ),
         (
@@ -192,7 +223,12 @@ fn agt_004_descriptions_say_what_the_routes_behind_them_show_or_do() {
         ),
         (
             "config:read",
-            &["quick rules", "settings export", "operator role"][..],
+            &[
+                "quick rules",
+                "settings export",
+                "operator role",
+                "no group restriction",
+            ][..],
         ),
         ("config:write:clients", &["delete"][..]),
         ("config:write:groups", &["schedules"][..]),
@@ -200,8 +236,37 @@ fn agt_004_descriptions_say_what_the_routes_behind_them_show_or_do() {
             "config:write:lists",
             &["check a list", "Refresh now is not included"][..],
         ),
-        ("ops:maintenance", &["not ready", "balancers"][..]),
-        ("ops:drill", &["stops answering", "never a default"][..]),
+        (
+            "ops:maintenance",
+            &[
+                "not ready",
+                "balancers",
+                "keeps answering",
+                "alerts and health conditions are left out",
+                "does not stand in elections",
+                "hands its role over first",
+                "about 30 seconds",
+            ][..],
+        ),
+        (
+            "ops:drill",
+            &[
+                "stops answering",
+                "all devices, the chosen devices or a group",
+                "never a default",
+            ][..],
+        ),
+        (
+            "ops:failover_test",
+            &[
+                "asks its backups first",
+                "slow or fails",
+                "probes each backup",
+                "only those probes",
+                "admin only",
+                "never a default",
+            ][..],
+        ),
         ("cluster:admin", &["remove a node", "promote a node"][..]),
     ] {
         for w in words {

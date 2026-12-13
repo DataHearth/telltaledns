@@ -3302,7 +3302,7 @@ export interface paths {
          * Create an API token.
          * @description For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`
          *     `read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.
-         *     With `kind` `agent` the token holds only the chosen `scopes` (the list is in
+         *     With `kind` `agent` the API token holds only the chosen `scopes` (the list is in
          *     `GET /api/v1/tokens/scopes`; none given means the default) and each needs a role you have.
          *     The token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.
          */
@@ -9211,8 +9211,8 @@ export interface components {
         /**
          * @description REQ: AGT-004, API-003 (ADR-279) — how the permission picker groups a permission: what only
          *     reads (`read`), what changes something (`change`), or what has a wide effect (`wide`: it
-         *     needs the admin role, or it is never a default). Every entry of [`SCOPES`] names one, so a
-         *     permission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.
+         *     needs the admin role, or it is never a default). Every entry of the list of permissions names
+         *     one, so a permission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.
          * @enum {string}
          */
         ScopeGroup: "read" | "change" | "wide";
@@ -9907,7 +9907,7 @@ export interface components {
         TokenKind: "user" | "agent";
         /** @description One permission an API token with chosen permissions can hold (REQ: AGT-004, API-003; ADR-279). */
         TokenScope: {
-            /** @description Whether a token made without naming permissions holds it. */
+            /** @description Whether an API token made without naming permissions holds it. */
             default: boolean;
             /** @description What it allows, in one line of English: everything the routes behind it show or do. */
             description: string;
@@ -9917,14 +9917,14 @@ export interface components {
              */
             group: components["schemas"]["ScopeGroup"];
             /**
-             * @description The id sent in `scopes` when a token is created.
+             * @description The id sent in `scopes` when an API token is created.
              * @example ops:failover_test
              */
             id: string;
-            /** @description The role its owner needs to give it to a token. */
+            /** @description The role its owner needs to give it to an API token. */
             needs: components["schemas"]["Role"];
         };
-        /** @description Every permission a token can be made with, in the server's order. */
+        /** @description Every permission an API token can be made with, in the server's order. */
         TokenScopes: {
             /** @description `config:write:*` is not listed: it is an input alias for every `config:write:` entry. */
             scopes: components["schemas"]["TokenScope"][];

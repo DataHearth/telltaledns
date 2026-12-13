@@ -18,8 +18,8 @@ use crate::problem::{Code, Problem};
 
 /// REQ: AGT-004, API-003 (ADR-279) — how the permission picker groups a permission: what only
 /// reads (`read`), what changes something (`change`), or what has a wide effect (`wide`: it
-/// needs the admin role, or it is never a default). Every entry of [`SCOPES`] names one, so a
-/// permission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.
+/// needs the admin role, or it is never a default). Every entry of the list of permissions names
+/// one, so a permission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ScopeGroup {
@@ -36,7 +36,7 @@ type G = ScopeGroup;
 pub const SCOPES: &[(&str, &str, ScopeGroup)] = &[
     (
         "analytics:read",
-        "statistics, top lists, heatmaps and flows (also per device, with the names it asks most), latency and service levels, health, cluster status and node versions, the cache's busiest names, anomalies, new domains, explain, a device's identity evidence (the names and domains it looked up), drill and failover test results, change markers",
+        "statistics, top lists, heatmaps and flows (also per device, with the names it asks most, how its queries are spaced and which nodes it asks), latency, service levels and who spent the error budget; health, cluster status, a comparison of the nodes, the staged rollout and the kept versions, each node's version and update state, node information, network interfaces and addresses, probes of the DNS listeners; whether blocking is paused; the cache's busiest names and counters, and what it holds for any named domain on every node; anomalies, new domains, names that look wrongly blocked, what the shadow lists would block, upstream answer checks, explain; what each device looks like, and a device's identity evidence (the names and domains it looked up); drill and failover test results, running and past; change markers",
         G::Read,
     ),
     (
@@ -46,7 +46,7 @@ pub const SCOPES: &[(&str, &str, ScopeGroup)] = &[
     ),
     (
         "config:read",
-        "lists, groups, devices and how they are recognized (addresses, MACs, client IDs), upstreams, local names and zones, forwarded domains, quick rules, alerts and their destinations, the services catalogue, and the settings export (which also needs the operator role)",
+        "lists, groups, devices and how they are recognized (addresses, MACs, client IDs), upstreams, local names and zones, forwarded domains, quick rules, alerts and their destinations, the services catalogue, and the settings export (which also needs the operator role and no group restriction)",
         G::Read,
     ),
     (
@@ -141,7 +141,7 @@ pub const SCOPES: &[(&str, &str, ScopeGroup)] = &[
     ),
     (
         "ops:maintenance",
-        "start and end node maintenance (at most two hours): the node reports not ready, so balancers stop sending it queries",
+        "start and end node maintenance (at most two hours): the node reports not ready, so balancers stop sending it queries, and keeps answering what still arrives; its alerts and health conditions are left out and it does not stand in elections; a primary under automatic failover hands its role over first (by default; configuration changes pause for about 30 seconds)",
         G::Change,
     ),
     (
@@ -151,12 +151,12 @@ pub const SCOPES: &[(&str, &str, ScopeGroup)] = &[
     ),
     (
         "ops:drill",
-        "start and end failover drills: a node stops answering the chosen devices or group for up to five minutes, and counts as in maintenance (not ready, alerts muted); never a default permission",
+        "start and end failover drills: a node stops answering all devices, the chosen devices or a group for up to five minutes, and counts as in maintenance (not ready, alerts muted); never a default permission",
         G::Wide,
     ),
     (
         "ops:failover_test",
-        "start and end a failover test of an upstream group (at most five minutes; admin only; never a default permission)",
+        "start and end a failover test of an upstream group: for up to five minutes the group asks its backups first (its regular upstreams only when a backup is slow or fails), and the node probes each backup, or runs only those probes (admin only; never a default permission)",
         G::Wide,
     ),
     (
@@ -187,7 +187,7 @@ pub fn oauth_scope(scope: &str) -> bool {
     !NOT_FOR_OAUTH.contains(&scope)
 }
 
-/// The role a permission needs from the token's owner (a token never exceeds its owner).
+/// The role a permission needs from the API token's owner (an API token never exceeds its owner).
 pub(crate) fn scope_role(scope: &str) -> Role {
     // REQ: UPS-014 (ADR-277) — a failover test moves what a group asks first on a node: an admin's.
     if scope == "cluster:admin" || scope == "cluster:upgrade" || scope == "ops:failover_test" {

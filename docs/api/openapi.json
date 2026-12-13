@@ -9839,7 +9839,7 @@
           "auth"
         ],
         "summary": "Create an API token.",
-        "description": "For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`\n`read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.\nWith `kind` `agent` the token holds only the chosen `scopes` (the list is in\n`GET /api/v1/tokens/scopes`; none given means the default) and each needs a role you have.\nThe token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.",
+        "description": "For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`\n`read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.\nWith `kind` `agent` the API token holds only the chosen `scopes` (the list is in\n`GET /api/v1/tokens/scopes`; none given means the default) and each needs a role you have.\nThe token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "create_token",
         "requestBody": {
           "content": {
@@ -14242,7 +14242,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/TokenKind",
-                "description": "`user` (default): acts with a role, `scope`. Or `agent`: an agent token for an AI agent\nor automation, limited to the chosen `scopes`, rate limited, attributed as `agent:<name>`\nin the audit log, and switched off with `[agents] enabled = false`."
+                "description": "`user` (default): acts with a role, `scope`. Or `agent`: an agent token for an AI\nassistant or automation, limited to the chosen `scopes`, rate limited, attributed as\n`agent:<name>` in the audit log, and switched off with `[agents] enabled = false`."
               },
               {
                 "type": "null"
@@ -23480,7 +23480,7 @@
       },
       "ScopeGroup": {
         "type": "string",
-        "description": "REQ: AGT-004, API-003 (ADR-279) — how the permission picker groups a permission: what only\nreads (`read`), what changes something (`change`), or what has a wide effect (`wide`: it\nneeds the admin role, or it is never a default). Every entry of [`SCOPES`] names one, so a\npermission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.",
+        "description": "REQ: AGT-004, API-003 (ADR-279) — how the permission picker groups a permission: what only\nreads (`read`), what changes something (`change`), or what has a wide effect (`wide`: it\nneeds the admin role, or it is never a default). Every entry of the list of permissions names\none, so a permission cannot be added without choosing; `GET /api/v1/tokens/scopes` says it.",
         "enum": [
           "read",
           "change",
@@ -25010,7 +25010,7 @@
         "properties": {
           "default": {
             "type": "boolean",
-            "description": "Whether a token made without naming permissions holds it."
+            "description": "Whether an API token made without naming permissions holds it."
           },
           "description": {
             "type": "string",
@@ -25022,18 +25022,18 @@
           },
           "id": {
             "type": "string",
-            "description": "The id sent in `scopes` when a token is created.",
+            "description": "The id sent in `scopes` when an API token is created.",
             "example": "ops:failover_test"
           },
           "needs": {
             "$ref": "#/components/schemas/Role",
-            "description": "The role its owner needs to give it to a token."
+            "description": "The role its owner needs to give it to an API token."
           }
         }
       },
       "TokenScopes": {
         "type": "object",
-        "description": "Every permission a token can be made with, in the server's order.",
+        "description": "Every permission an API token can be made with, in the server's order.",
         "required": [
           "scopes"
         ],

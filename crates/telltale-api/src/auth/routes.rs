@@ -758,9 +758,9 @@ pub struct TokenInfo {
 pub struct CreateToken {
     /// What it's for (`grafana`, `homepage-widget`, `claude-assistant`).
     pub name: String,
-    /// `user` (default): acts with a role, `scope`. Or `agent`: an agent token for an AI agent
-    /// or automation, limited to the chosen `scopes`, rate limited, attributed as `agent:<name>`
-    /// in the audit log, and switched off with `[agents] enabled = false`.
+    /// `user` (default): acts with a role, `scope`. Or `agent`: an agent token for an AI
+    /// assistant or automation, limited to the chosen `scopes`, rate limited, attributed as
+    /// `agent:<name>` in the audit log, and switched off with `[agents] enabled = false`.
     pub kind: Option<TokenKind>,
     /// User tokens. Default: `read`.
     pub scope: Option<Scope>,
@@ -799,22 +799,22 @@ pub struct NewToken {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenScope {
-    /// The id sent in `scopes` when a token is created.
+    /// The id sent in `scopes` when an API token is created.
     #[schema(example = "ops:failover_test")]
     pub id: String,
     /// What it allows, in one line of English: everything the routes behind it show or do.
     pub description: String,
-    /// The role its owner needs to give it to a token.
+    /// The role its owner needs to give it to an API token.
     #[schema(example = "admin")]
     pub needs: Role,
-    /// Whether a token made without naming permissions holds it.
+    /// Whether an API token made without naming permissions holds it.
     pub default: bool,
     /// `read` only reads, `change` changes something, `wide` has a wide effect (it needs the
     /// admin role, or it is never a default).
     pub group: super::agent::ScopeGroup,
 }
 
-/// Every permission a token can be made with, in the server's order.
+/// Every permission an API token can be made with, in the server's order.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenScopes {
@@ -2013,7 +2013,7 @@ pub(crate) async fn token_scopes() -> Json<TokenScopes> {
 ///
 /// For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`
 /// `read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.
-/// With `kind` `agent` the token holds only the chosen `scopes` (the list is in
+/// With `kind` `agent` the API token holds only the chosen `scopes` (the list is in
 /// `GET /api/v1/tokens/scopes`; none given means the default) and each needs a role you have.
 /// The token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(post, path = "/api/v1/tokens", tag = "auth", request_body = CreateToken,

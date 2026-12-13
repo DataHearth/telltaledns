@@ -1888,7 +1888,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Plans a change (nothing changes until apply_plan). Changes (or adds) an upstream server (`url`) or an upstream group (`members`, `strategy`: failover, round_robin, weighted, fastest, parallel, and `backup`: upstreams asked only while every member is benched). Fields left out keep their current values. Needs config:write:upstreams (and config:read to read the current entry).",
+    "description": "Plans a change (nothing changes until apply_plan). Changes (or adds) an upstream server (`url`, `max_backoff_secs`) or an upstream group (`members`, `strategy`: failover, round_robin, weighted, fastest, parallel, and `backup`: upstreams asked only while every member is benched). Fields left out keep their current values. Needs config:write:upstreams (and config:read to read the current entry).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1906,6 +1906,12 @@
             "upstream_group"
           ],
           "type": "string"
+        },
+        "max_backoff_secs": {
+          "description": "upstream: the longest, in seconds, that a benched upstream waits before it is checked again (default 300). The first wait is 10 seconds and doubles after each failed check, up to this. Set it only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes).",
+          "maximum": 300,
+          "minimum": 10,
+          "type": "integer"
         },
         "members": {
           "description": "upstream_group: upstream names.",

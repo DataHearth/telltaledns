@@ -3365,6 +3365,204 @@ async fn clu_010_a_write_that_sets_backup_warns_while_a_member_runs_an_earlier_v
     assert_eq!(n.version(), before, "nothing was stored");
 }
 
+/// REQ: UPS-006, API-002 (ADR-276) — `max_backoff_secs` is written through the API and read back as
+/// written (in the response, in what the API stored, in `config/entries` and in the configuration in
+/// effect); a write that leaves it at 300 stores no key; and a value outside 10 to 300 is refused with
+/// the key's path and what it is, nothing stored.
+#[tokio::test]
+async fn ups_006_max_backoff_secs_is_written_and_read_back_through_the_api() {
+    let n = Node::standalone(config(WITH_BACKUP));
+    let cap = |n: &Node, name: &str| {
+        n.running()
+            .upstream
+            .iter()
+            .find(|u| u.name.as_str() == name)
+            .map(|u| u.max_backoff_secs)
+    };
+    assert_eq!(cap(&n, "a"), Some(300), "the default");
+    let entry = |n: &Node, name: &str| {
+        n.api
+            .config_entries(Some("upstream"))
+            .into_iter()
+            .find(|e| e.name == name)
+            .and_then(|e| e.definition)
+    };
+
+    let c = n
+        .write(
+            ManagedKind::Upstream,
+            "slow",
+            Some(json!({ "url": "udp://9.9.9.10", "max_backoff_secs": 30 })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c.after.as_ref().unwrap()["max_backoff_secs"], json!(30));
+    assert_eq!(cap(&n, "slow"), Some(30));
+    let rows = n.auth.state().managed("upstream").unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&rows[0].body).unwrap();
+    assert_eq!(stored["max_backoff_secs"], json!(30), "{}", rows[0].body);
+    assert_eq!(
+        entry(&n, "slow").unwrap()["max_backoff_secs"],
+        json!(30),
+        "config/entries reads it back"
+    );
+
+    // Back at the default: the key is not written, so a node that doesn't know it reads the same.
+    let c = n
+        .write(
+            ManagedKind::Upstream,
+            "slow",
+            Some(json!({ "url": "udp://9.9.9.10", "max_backoff_secs": 300 })),
+        )
+        .await
+        .unwrap();
+    assert!(c.after.as_ref().unwrap().get("max_backoff_secs").is_none());
+    let rows = n.auth.state().managed("upstream").unwrap();
+    assert!(
+        !rows[0].body.contains("max_backoff_secs"),
+        "{}",
+        rows[0].body
+    );
+    assert!(entry(&n, "slow").unwrap().get("max_backoff_secs").is_none());
+    assert_eq!(cap(&n, "slow"), Some(300));
+
+    let before = n.version();
+    for bad in [json!(0), json!(9), json!(301), json!(4_000_000)] {
+        let e = n
+            .write(
+                ManagedKind::Upstream,
+                "bad",
+                Some(json!({ "url": "udp://9.9.9.11", "max_backoff_secs": bad })),
+            )
+            .await
+            .unwrap_err();
+        let text = said(&e);
+        assert!(
+            text.contains("upstream[") && text.contains("].max_backoff_secs: must be between 10 and 300 (seconds): the longest a benched upstream waits before it is checked again"),
+            "{bad}: {text}"
+        );
+    }
+    assert_eq!(n.version(), before, "nothing was stored");
+    assert_eq!(cap(&n, "bad"), None);
+}
+
+/// REQ: UPS-006, CLU-010 (ADR-276) — the write plan of an upstream warns about the members on an
+/// earlier version only when the written upstream goes to the other nodes with a `max_backoff_secs`
+/// that isn't 300 (at 300 the key is not written): a node-only upstream, one without the key and one
+/// that isn't there say nothing.
+#[test]
+fn clu_010_only_a_shared_max_backoff_secs_warns() {
+    let cfg = config(
+        "[[upstream]]\nname = \"slow\"\nurl = \"udp://9.9.9.9\"\nmax_backoff_secs = 30\n\n[[upstream]]\nname = \"mine\"\nurl = \"udp://9.9.9.10\"\nmax_backoff_secs = 30\nnode_only = true\n\n[[upstream]]\nname = \"plain\"\nurl = \"udp://9.9.9.11\"\n\n[[upstream]]\nname = \"full\"\nurl = \"udp://9.9.9.12\"\nmax_backoff_secs = 300\n",
+    );
+    let ups = &cfg.upstream;
+    assert!(super::shares_max_backoff(ups, "slow"));
+    assert!(!super::shares_max_backoff(ups, "mine"), "node-only");
+    assert!(!super::shares_max_backoff(ups, "plain"), "no key");
+    assert!(
+        !super::shares_max_backoff(ups, "full"),
+        "300 is not written"
+    );
+    assert!(!super::shares_max_backoff(ups, "ghost"), "no such upstream");
+}
+
+/// REQ: UPS-006, CLU-010 (ADR-276) — the dry run of a write that sets `max_backoff_secs` on a shared
+/// upstream carries the warning when a member of the cluster runs an earlier version, naming the key
+/// and that member (the member is a real one, connected over the cluster protocol); a write that
+/// leaves the key out, one that sets 300, a node-only upstream and a group (it has no such key) are
+/// not warned, and a dry run stores nothing. The `backup` warning is the same step and stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clu_010_a_write_that_sets_max_backoff_secs_warns_while_a_member_runs_an_earlier_version() {
+    let (n, member) = Node::first_primary_with_member_on(config(WITH_BACKUP), "0.1.0");
+    member.seen().await;
+    let dry = |kind: ManagedKind, name: &str, body: serde_json::Value| ManagedWrite {
+        kind,
+        name: name.to_owned(),
+        body: Some(body),
+        dry_run: true,
+        expect: None,
+        by: "tests".to_owned(),
+        simulate: None,
+        by_admin: true,
+    };
+    let warned = |c: &ConfigChange| -> Vec<String> {
+        c.warnings
+            .iter()
+            .filter(|w| w.starts_with("`max_backoff_secs` isn't known to"))
+            .cloned()
+            .collect()
+    };
+    let before = n.version();
+
+    let c = n
+        .api
+        .write_managed(dry(
+            ManagedKind::Upstream,
+            "fresh",
+            json!({ "url": "udp://9.9.9.10", "max_backoff_secs": 30 }),
+        ))
+        .await
+        .unwrap();
+    assert!(!c.applied, "a dry run");
+    let said = warned(&c);
+    assert_eq!(said.len(), 1, "{:?}", c.warnings);
+    assert!(
+        said[0].contains(&member.node_id) && said[0].contains("(version 0.1.0)"),
+        "{}",
+        said[0]
+    );
+    assert!(said[0].contains("remove it before a node is rolled back"));
+    assert!(
+        c.warnings.iter().all(|w| !w.starts_with("`backup`")),
+        "{:?}",
+        c.warnings
+    );
+
+    for (kind, name, body) in [
+        (
+            ManagedKind::Upstream,
+            "plain",
+            json!({ "url": "udp://9.9.9.10" }),
+        ),
+        (
+            ManagedKind::Upstream,
+            "full",
+            json!({ "url": "udp://9.9.9.10", "max_backoff_secs": 300 }),
+        ),
+        (
+            ManagedKind::Upstream,
+            "mine",
+            json!({ "url": "udp://9.9.9.10", "max_backoff_secs": 30, "node_only": true }),
+        ),
+        (
+            ManagedKind::UpstreamGroup,
+            "pool",
+            json!({ "members": ["a"], "backup": ["pub"] }),
+        ),
+    ] {
+        let c = n.api.write_managed(dry(kind, name, body)).await.unwrap();
+        assert!(warned(&c).is_empty(), "{name}: {:?}", c.warnings);
+    }
+    // The group above is the `backup` warning's, as before.
+    let c = n
+        .api
+        .write_managed(dry(
+            ManagedKind::UpstreamGroup,
+            "pool",
+            json!({ "members": ["a"], "backup": ["pub"] }),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.starts_with("`backup` isn't known to")),
+        "{:?}",
+        c.warnings
+    );
+    assert_eq!(n.version(), before, "nothing was stored");
+}
+
 /// REQ: UPS-013, API-002 (ADR-264) — removing an upstream takes it out of every group's `backup`
 /// (stored first, like the members), and the members stay; a group it is the only member of still
 /// has to change first, whatever backups it has: a backup is never promoted to a member.

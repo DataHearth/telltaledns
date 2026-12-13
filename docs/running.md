@@ -504,11 +504,12 @@ No backup gets a name while a regular member's breaker is closed (decided when t
 - **What a backup sees.** Its health checks are the same as any upstream's: `. NS` to the root (a stub zone's SOA), about once a minute while it is idle, and no client name. It learns this node's address from them.
 - **Rules.** Every name must be an upstream, listed once, and not a member of the same group; an upstream with `node_only = true` can be a backup only of a `node_only` group; an upstream with `ecs = "client"` can't be a backup. An upstream may be a backup of several groups and a member of others. Deleting an upstream takes it out of the groups' `backup`; a backup is never promoted to a member.
 - **To another install.** [Exporting settings](#exporting-settings) writes a group with its `backup`, in order, and [importing](#importing-settings) checks it by the rules above.
-- **In a cluster.** Set `backup` only after every node runs a version that has it: a node on an earlier version refuses the shared configuration that carries it, keeps serving its last version, and takes none of the changes made after it (the Cluster page shows it behind), and it refuses its own file with the key at start-up. A write that sets it through the web UI, the API, an agent's plan or an [import of a settings file](#importing-settings) warns about the nodes on an earlier version; a change made in a file, in Git or in Helm values gets no warning.
-- **Going back to an earlier version.** Remove `backup` from every group, and let the change replicate, before a node is rolled back. An earlier version doesn't know the key, so it can't read what still carries it:
+- **In a cluster.** Set `backup` only after every node runs a version that has it: a node on an earlier version refuses the shared configuration that carries it, keeps serving its last version, and takes none of the changes made after it (the Cluster page shows it behind), and it refuses its own file with the key at start-up. A write that sets it through the web UI, the API, an agent's plan or an [import of a settings file](#importing-settings) warns about the nodes on an earlier version; a change made in a file, in Git or in Helm values gets no warning. An upstream's `max_backoff_secs` (see "When an upstream is benched" below) is written, and warned about, in the same way.
+- **Going back to an earlier version.** Remove `backup` from every group, and `max_backoff_secs` from every upstream, and let the change replicate, before a node is rolled back. An earlier version doesn't know the keys, so it can't read what still carries them:
   - A group made in the web UI or the API that carries `backup` is skipped, with a warning in the log. If it changed a group of the files, that group is the files' again; if it exists only as a stored entry (for example `default`), it is gone, and a query that no route matches is then refused.
   - A stored client group or route that names a skipped group the files don't define makes everything made in the web UI or the API invalid. The node then runs on its configuration files only, answers from them, and ignores all of what was made in the UI or the API until that is fixed (it logs `ignoring config made in the UI until this is fixed; using the config files only`).
-  - A node that starts on an earlier version while the cluster version it last applied carries `backup` can't use that version (it logs `cluster configuration seq N unusable`) and runs on its own configuration instead of the cluster's.
+  - An upstream made in the web UI or the API that carries `max_backoff_secs` and that the files don't define is skipped the same way, and that is worse than a skipped group: every upstream group that lists it as a member or a backup then makes everything made in the web UI or the API invalid, and the node runs on its configuration files only until that is fixed.
+  - A node that starts on an earlier version while the cluster version it last applied carries `backup` or `max_backoff_secs` can't use that version (it logs `cluster configuration seq N unusable`) and runs on its own configuration instead of the cluster's.
 
 ## Encrypted DNS for your devices (DoT, DoH, and DoQ)
 Phones, laptops, and browsers can reach TelltaleDNS over DNS over TLS (Android's "Private DNS", RFC 7858), DNS over HTTPS (browsers, iOS and macOS profiles, RFC 8484), or DNS over QUIC (RFC 9250; AdGuard and other apps, some routers), so nobody on the network path can read or change their lookups:
@@ -2068,7 +2069,7 @@ benched after three.) Make such a server a
 [stub zone](#stub-zones-the-zones-own-servers) instead: its check asks the zone's SOA.
 
 **When an upstream is benched.** Its circuit breaker opens, and it sits out for 10 seconds
-(doubling to 5 minutes while it keeps failing), when more than half of its last 50 attempts
+(doubling to 5 minutes, or to its `max_backoff_secs`, while it keeps failing), when more than half of its last 50 attempts
 failed, or after three failures in a row that its own answers don't explain. A timeout during
 which the upstream answered something else (a name it can't resolve in time, asked while it
 answers the rest) is that name's doing and doesn't count toward the three, and attempts that ran
@@ -2089,7 +2090,18 @@ out, as before, so it recovers on a node with traffic; one whose check gets no a
 keeps the check as its trial. Each opening is counted by cause in
 `telltale_upstream_breaker_opens_total{cause}` and written to the log once
 (`upstream benched: its circuit breaker opened`, with the upstream, the cause, and the seconds
-it stays open): see [Monitoring](running/monitoring.md#monitoring).
+it stays open), and so is each return (`upstream recovered: its circuit breaker closed`, with the
+upstream): see [Monitoring](running/monitoring.md#monitoring).
+
+**How long a benched upstream waits.** A benched upstream is checked again after 10 seconds, then
+after twice as long each time the check fails, up to 5 minutes. `max_backoff_secs` on an
+`[[upstream]]` (10 to 300, default 300, not written while it is 300) sets that last value: with
+30, an upstream that comes back is noticed within about 30 seconds however long it was down; with
+10, it is checked every 10 seconds, six checks a minute while it stays down. The first wait is
+always 10 seconds, and a success starts it over. Set it in a configuration file, through the API
+(`PUT /api/v1/upstreams/{name}`) or the agent tools (`plan_update_upstreams`), and only once every
+node runs a version that has it (see "Backup upstreams": In a cluster, and Going back to an
+earlier version).
 
 A benched upstream that is a group's member is what puts the group's backups in play: they are
 asked only while no member has a closed breaker (a half-open one counts as benched, decided when a

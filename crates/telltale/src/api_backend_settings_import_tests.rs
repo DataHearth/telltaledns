@@ -1835,6 +1835,7 @@ const NOT_PATH_VALUED: &[&str] = &[
     "Upstream.relay",
     "Upstream.ecs",
     "Upstream.loop_tag",
+    "Upstream.max_backoff_secs",
     "Upstream.labels",
     "Upstream.recursive",
     "Upstream.node_only",
@@ -2107,6 +2108,110 @@ async fn api_014_a_group_with_backup_members_round_trips_through_an_export() {
         "{:#?}",
         again.entries
     );
+}
+
+/// The running configuration's `max_backoff_secs` of the upstream `name`.
+fn running_cap(n: &Node, name: &str) -> Option<u32> {
+    n.src
+        .config
+        .load()
+        .upstream
+        .iter()
+        .find(|u| u.name.as_str() == name)
+        .map(|u| u.max_backoff_secs)
+}
+
+/// REQ: API-014, UPS-006 (ADR-268, ADR-276) — an upstream's `max_backoff_secs` travels: the export
+/// writes it while it isn't the default (300 is not written), a clean node adds the upstream with the
+/// number intact (stored, and in the running configuration after the reload), and a second preview of
+/// the same file calls every entry unchanged, so the key is part of what "the same entry" means.
+#[tokio::test]
+async fn api_014_an_upstream_with_a_max_backoff_secs_round_trips_through_an_export() {
+    let from = Node::standalone(OWN);
+    from.store(
+        "upstream",
+        "slow",
+        &json!({"name": "slow", "url": "udp://192.0.2.1:53", "max_backoff_secs": 30}),
+    );
+    from.store(
+        "upstream",
+        "full",
+        &json!({"name": "full", "url": "udp://192.0.2.2:53", "max_backoff_secs": 300}),
+    );
+    let exported = from.api.settings_export(&[]).unwrap().text;
+    assert_eq!(
+        exported
+            .lines()
+            .filter(|l| l.starts_with("max_backoff_secs"))
+            .collect::<Vec<_>>(),
+        ["max_backoff_secs = 30"],
+        "written for the one that sets it, not for the one at 300: {exported}"
+    );
+    let parsed = crate::settings_file::parse(&exported).unwrap();
+    let cap = |name: &str| {
+        parsed
+            .upstream
+            .iter()
+            .find(|u| u.name.as_str() == name)
+            .map(|u| u.max_backoff_secs)
+    };
+    assert_eq!((cap("slow"), cap("full")), (Some(30), Some(300)));
+
+    let to = Node::standalone(OWN);
+    let out = to.preview(&exported).await;
+    assert!(
+        out.entries.iter().all(|e| e.outcome == "add"),
+        "{:#?}",
+        out.entries
+    );
+    assert_eq!(to.rows(), Vec::new(), "a preview stores nothing");
+    let done = to.apply(&exported, &[]).await.unwrap();
+    assert!(done.applied, "{done:?}");
+    let mut stored = to.stored("upstream");
+    stored.sort();
+    assert_eq!(stored, ["full", "slow"]);
+    let rows = to.auth.state().managed("upstream").unwrap();
+    let body_of = |name: &str| -> serde_json::Value {
+        let row = rows.iter().find(|r| r.name == name).unwrap();
+        serde_json::from_str(&row.body).unwrap()
+    };
+    assert_eq!(body_of("slow")["max_backoff_secs"], json!(30));
+    assert!(body_of("full").get("max_backoff_secs").is_none());
+    assert_eq!(running_cap(&to, "slow"), Some(30));
+    assert_eq!(running_cap(&to, "full"), Some(300));
+    let again = to.preview(&exported).await;
+    assert!(
+        again.entries.iter().all(|e| e.outcome == "unchanged"),
+        "{:#?}",
+        again.entries
+    );
+}
+
+/// REQ: API-014, UPS-006 (ADR-268, ADR-276) — an import that sets `max_backoff_secs` outside 10 to 300
+/// is refused with the key's path and what it is (the validator's reason), and an apply stores
+/// nothing, like any other value the configuration refuses.
+#[tokio::test]
+async fn api_014_import_a_max_backoff_secs_outside_its_range_is_refused() {
+    let n = Node::standalone(OWN);
+    let before = n.rows();
+    for bad in ["9", "301", "0"] {
+        let text = file(&format!(
+            "[[upstream]]\nname = \"slow\"\nurl = \"udp://192.0.2.1:53\"\nmax_backoff_secs = {bad}\n"
+        ));
+        let out = n.preview(&text).await;
+        let slow = outcome(&out, "upstream", "slow");
+        assert_eq!(slow.outcome, "refused", "{bad}: {slow:?}");
+        let why = slow.reason.clone().unwrap_or_default();
+        assert!(
+            why.contains("max_backoff_secs: must be between 10 and 300 (seconds)"),
+            "{bad}: {why}"
+        );
+        let stop = n.apply(&text, &[]).await.unwrap_err();
+        assert_eq!(stop.code, Code::InvalidConfig, "{stop:?}");
+        assert_eq!(n.rows(), before, "nothing is stored");
+    }
+    assert_eq!(n.version(), 0);
+    assert_eq!(n.reloads.load(Ordering::SeqCst), 0);
 }
 
 /// REQ: API-014, UPS-013 (ADR-268, ADR-264) — a backup that names an upstream this node does not

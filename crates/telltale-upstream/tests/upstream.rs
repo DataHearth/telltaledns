@@ -1590,6 +1590,66 @@ fn obs_011_an_opening_is_counted_by_cause_and_logged_once() {
     );
 }
 
+/// REQ: OBS-011, UPS-006 (ADR-276) — when a probe closes a breaker one line says which upstream is
+/// answering again, and nothing else. A failed probe, the answers that follow a closing and the
+/// opening line add none of it; a second opening and closing add a second.
+#[test]
+fn obs_011_a_closing_is_logged_once_and_names_only_the_upstream() {
+    let lines = logged(async {
+        let up = upstream(9, fake(Fake::DeadNames).await, 1);
+        let ask = async |name: &str| {
+            let _ = up
+                .exchange(&question(name), Duration::from_millis(40))
+                .await;
+        };
+        for round in 0..2 {
+            // Three silent names in a row: it opens.
+            for _ in 0..3 {
+                ask("dead.example").await;
+            }
+            assert_eq!(up.health.snapshot().breaker, Breaker::Open, "round {round}");
+            // The first probe fails: still open, and nothing to report.
+            let later = Instant::now() + Duration::from_secs(11);
+            assert_eq!(up.health.admit(later), Admission::Probe);
+            ask("dead.example").await;
+            assert_eq!(up.health.snapshot().breaker, Breaker::Open, "round {round}");
+            // The next one is answered: closed. The answers after it say nothing more.
+            let later = Instant::now() + Duration::from_secs(60);
+            assert_eq!(up.health.admit(later), Admission::Probe);
+            ask("alive.example").await;
+            assert_eq!(
+                up.health.snapshot().breaker,
+                Breaker::Closed,
+                "round {round}"
+            );
+            ask("alive.example").await;
+            ask("alive.example").await;
+        }
+    });
+    let closed: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("circuit breaker closed"))
+        .collect();
+    assert_eq!(closed.len(), 2, "one line per closing: {lines:?}");
+    for line in closed {
+        let rest = line
+            .replace("upstream recovered: its circuit breaker closed", "")
+            .replace("upstream=u9", "");
+        assert!(
+            line.contains("upstream=u9") && rest.trim().is_empty(),
+            "the upstream's name and nothing else: {line}"
+        );
+    }
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.contains("circuit breaker opened"))
+            .count(),
+        2,
+        "the opening lines are as before: {lines:?}"
+    );
+}
+
 /// REQ: UPS-006 (ADR-165) — the client gets its answer at the query's deadline and doesn't wait
 /// for an attempt that runs past it: this one retries a truncated answer over TCP with
 /// `timeout_ms` (400 ms) of its own, after a 200 ms budget. The attempt still finishes in the

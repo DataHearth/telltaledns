@@ -4201,6 +4201,12 @@
           "description": "REQ: UPS-009 (ADR-192) — send the loop-detection EDNS option (code 65429, with this node's\nrandom tag) in every query forwarded to this upstream and to its own `bootstrap` servers,\nso a query that comes back to this node is dropped instead of going round. On by default.\n`false` leaves it out, for a resolver that drops every query carrying an EDNS option it\ndoesn't know. It doesn't fix a loop, it hides one: keep it on for any upstream that can\nsend queries back to this node. `false` is refused on a `recursive://` upstream (which\nnever sends the option) and toward this node, as far as the configuration tells: a\nloopback or unspecified address, `localhost` or a name under it, or a `[[listen]]`\naddress on any port, in the URL or in `bootstrap`. Validation reads no host, so it\ndoesn't see the machine's other addresses or names, a DNS stamp's address, or a resolver\nthat forwards back. Not written while it is on. Don't write this key until every node\nruns this version: an older node refuses it in its own file, and in a shared\nconfiguration (where only `false` is written) it stops converging.",
           "type": "boolean"
         },
+        "max_backoff_secs": {
+          "description": "REQ: UPS-006 (ADR-276) — the longest, in seconds, that this upstream waits before it is\nchecked again once it is benched (its circuit breaker has opened). The first wait is 10\nseconds and doubles after each failed check, up to this; a check that succeeds starts it over\nat 10. Between 10 and 300, and 300 by default. With 30, an upstream that comes back is noticed\nwithin about 30 seconds however long it was down; with 10 it is checked every 10 seconds, six\nchecks a minute while it stays down. Not written while it is 300. Don't write this key until\nevery node runs this version: an older node refuses it in a shared configuration and stops\nconverging, and in its own file; it skips an upstream made in the web UI or the API that\ncarries it (and that the files don't define), with a warning, and then every upstream group\nthat lists that upstream as a member or a backup makes everything made in the web UI and\nthe API invalid on that node. Remove it from every upstream before you roll back.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "name": {
           "description": "Unique name referenced by upstream groups.",
           "type": "string",

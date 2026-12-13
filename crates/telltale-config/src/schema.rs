@@ -653,6 +653,22 @@ pub struct Upstream {
     /// configuration (where only `false` is written) it stops converging.
     #[serde(default = "default_true", skip_serializing_if = "is_default_loop_tag")]
     pub loop_tag: bool,
+    /// REQ: UPS-006 (ADR-276) — the longest, in seconds, that this upstream waits before it is
+    /// checked again once it is benched (its circuit breaker has opened). The first wait is 10
+    /// seconds and doubles after each failed check, up to this; a check that succeeds starts it over
+    /// at 10. Between 10 and 300, and 300 by default. With 30, an upstream that comes back is noticed
+    /// within about 30 seconds however long it was down; with 10 it is checked every 10 seconds, six
+    /// checks a minute while it stays down. Not written while it is 300. Don't write this key until
+    /// every node runs this version: an older node refuses it in a shared configuration and stops
+    /// converging, and in its own file; it skips an upstream made in the web UI or the API that
+    /// carries it (and that the files don't define), with a warning, and then every upstream group
+    /// that lists that upstream as a member or a backup makes everything made in the web UI and
+    /// the API invalid on that node. Remove it from every upstream before you roll back.
+    #[serde(
+        default = "default_max_backoff_secs",
+        skip_serializing_if = "is_default_max_backoff_secs"
+    )]
+    pub max_backoff_secs: u32,
     /// Free-form labels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<SafeString>,
@@ -675,6 +691,23 @@ pub struct Upstream {
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` takes a reference
 const fn is_default_loop_tag(on: &bool) -> bool {
     *on
+}
+
+/// REQ: UPS-006 (ADR-276) — `[[upstream]] max_backoff_secs`: the least it may be (the first wait of
+/// a benched upstream)...
+pub const UPSTREAM_MAX_BACKOFF_SECS_MIN: u32 = 10;
+/// ...and the most it may be, which is also its default (the longest wait there always was).
+pub const UPSTREAM_MAX_BACKOFF_SECS_MAX: u32 = 300;
+
+const fn default_max_backoff_secs() -> u32 {
+    UPSTREAM_MAX_BACKOFF_SECS_MAX
+}
+
+// REQ: UPS-006, CLU-010 (ADR-276) — not written while it is 300, so a node that doesn't know the key
+// (a rolling upgrade; `[[upstream]]` refuses unknown fields) still reads the shared config.
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` takes a reference
+const fn is_default_max_backoff_secs(secs: &u32) -> bool {
+    *secs == UPSTREAM_MAX_BACKOFF_SECS_MAX
 }
 
 /// Options for a `recursive://` upstream (`spec/03` §6).

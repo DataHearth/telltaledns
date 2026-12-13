@@ -276,7 +276,8 @@ fi
 # before `backup` doesn't have that key either.
 # Not exercised: a restart of the N-1 node while its applied version carries the key (the code runs
 # it on its own configuration instead of the cluster's: ADR-264, "Going back"), and a stored
-# (API-made) group that carries the key, which the N-1 node skips with a warning.
+# (API-made) group or upstream that carries a key, which the N-1 node skips with a warning (a skipped
+# upstream then fails the check of every group that lists it).
 if ! grep -aq "already a member of this group" "$OLD"; then
   echo "== 7. a group with backup: the N-1 replica refuses the version and keeps serving its last"
   # A state every node can read: no staged rollout (step 5), no group with nodes (step 6), and the

@@ -661,9 +661,9 @@ pub struct Upstream {
     /// checks a minute while it stays down. Not written while it is 300. Don't write this key until
     /// every node runs this version: an older node refuses it in a shared configuration and stops
     /// converging, and in its own file; it skips an upstream made in the web UI or the API that
-    /// carries it, with a warning, and then every stored group or route that names that upstream
-    /// makes everything made in the web UI and the API invalid on that node. Remove it from every
-    /// upstream before you roll back.
+    /// carries it (and that the files don't define), with a warning, and then every upstream group
+    /// that lists that upstream as a member or a backup makes everything made in the web UI and
+    /// the API invalid on that node. Remove it from every upstream before you roll back.
     #[serde(
         default = "default_max_backoff_secs",
         skip_serializing_if = "is_default_max_backoff_secs"

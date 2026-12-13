@@ -350,6 +350,7 @@ pub(crate) fn nodes_warning_for(members: &[(String, String, bool)], ours: &str) 
 
 /// [`backup_warning`] for these members (the same ones that refuse `nodes`: the members on an earlier
 /// version than this node's, or whose version can't be compared with it; a witness reads no groups).
+#[cfg(test)]
 pub(crate) fn backup_warning_for(members: &[(String, String, bool)], ours: &str) -> Option<String> {
     key_warning_for("backup", members, ours)
 }

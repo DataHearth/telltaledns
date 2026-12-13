@@ -161,10 +161,12 @@ const ALLOWED: &[Allowed] = &[
         file: "telltale/src/alerts.rs",
         in_fn: "observe",
         method: "*",
-        count: 12,
+        count: 13,
         why: "`alerts::run` calls `observe` only inside its one `spawn_blocking` (the rules' \
               reads); the other callers are the module's tests. A new read in it is in that \
-              closure too, and is counted here",
+              closure too, and is counted here. The 13th is the one read of the cluster's \
+              health, memoized per round, for the rules on `group_on_backup` and \
+              `upstream_group_down` (ADR-278)",
     },
     Allowed {
         file: "telltale/src/anomaly.rs",

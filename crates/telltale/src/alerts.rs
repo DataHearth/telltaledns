@@ -430,7 +430,7 @@ fn observe(
     now: u64,
     pending: &[(String, String)],
     m: &Paused,
-    _health: &std::cell::OnceCell<telltale_api::model::Health>,
+    health: &std::cell::OnceCell<telltale_api::model::Health>,
 ) -> Observed {
     let node_label = |n: &telltale_api::model::ClusterNode| {
         if let Some(pod) = n.pod.as_ref().filter(|p| !p.is_empty()) {
@@ -545,8 +545,17 @@ fn observe(
                 (u.name, s)
             })
             .collect(),
-        // REQ: OBS-010, UPS-013 (ADR-278) — read from the Health reasons of the same names.
-        AlertWhen::GroupOnBackup | AlertWhen::UpstreamGroupDown => Vec::new(),
+        // REQ: OBS-010, UPS-013, OBS-015 (ADR-278) — the Health page's reasons of the same names,
+        // for the whole cluster: one alert per node and group, read from one memoized read of the
+        // cluster's health per round (a round without a rule of either kind makes none).
+        AlertWhen::GroupOnBackup | AlertWhen::UpstreamGroupDown => {
+            let code = if rule.when == AlertWhen::GroupOnBackup {
+                "group_on_backup"
+            } else {
+                "upstream_group_down"
+            };
+            group_alerts(&health.get_or_init(|| b.health()).reasons, code, m)
+        }
         AlertWhen::NodeDown => {
             let c = b.cluster();
             c.nodes
@@ -810,6 +819,55 @@ pub(crate) fn drill_reports(b: &dyn Backend, now: u64) -> Observed {
         })
         .map(|d| (d.id.clone(), drill_text(&d)))
         .collect()
+}
+
+/// REQ: OBS-010, UPS-013 (ADR-278) — bounds on text taken from other nodes: the reasons of one kind
+/// read from one node, a node's name and a group's name (in characters), and a message (in
+/// characters). A node on another build says what it says; the alert never grows with it.
+const GROUP_REASONS_PER_NODE: usize = 64;
+const GROUP_NAME_CHARS: usize = 100;
+const GROUP_MESSAGE_CHARS: usize = 300;
+
+/// At most `n` characters of `s`, cut on a character boundary.
+fn first_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// REQ: OBS-010, UPS-013, OPS-010, CLU-004 (ADR-278) — what a rule on `group_on_backup` or
+/// `upstream_group_down` sees: the reasons of that code in the cluster's health, one alert per node
+/// and group (`{node}|{group}`, `this node` outside a cluster). The text is the reason's own, with
+/// the node in front in a cluster; it names groups and upstreams and never reads an upstream's
+/// address. A group that is missing or isn't a text (a node on another build) is replaced by the
+/// code. Nodes in maintenance are left out, as `probe_failing` leaves them out.
+fn group_alerts(reasons: &[telltale_api::model::HealthReason], code: &str, m: &Paused) -> Observed {
+    let mut per_node: HashMap<&str, usize> = HashMap::new();
+    let mut out = Observed::new();
+    for r in reasons.iter().filter(|r| r.code == code) {
+        let node = r.node.as_deref().unwrap_or("this node");
+        if m.label(node) {
+            continue;
+        }
+        let taken = per_node.entry(node).or_insert(0);
+        if *taken >= GROUP_REASONS_PER_NODE {
+            continue;
+        }
+        *taken += 1;
+        let group = match r.params.get("group") {
+            Some(telltale_api::health_overview::CodedParam::Text(g)) => g.as_str(),
+            _ => code,
+        };
+        let node_part = first_chars(node, GROUP_NAME_CHARS);
+        let summary = if r.node.is_some() {
+            format!("{node_part}: {}", r.summary)
+        } else {
+            r.summary.clone()
+        };
+        out.push((
+            format!("{node_part}|{}", first_chars(group, GROUP_NAME_CHARS)),
+            first_chars(&summary, GROUP_MESSAGE_CHARS),
+        ));
+    }
+    out
 }
 
 /// REQ: API-002, FLT-004 (ADR-261) — the `upstream_down` alert's sentence. It goes to a webhook, a

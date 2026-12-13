@@ -21,6 +21,15 @@
     "config": {
       "type": "string"
     },
+    "configSource": {
+      "type": "string",
+      "description": "REQ: OPS-005, OPS-002 (ADR-280) — [cluster] config_source for every pod: file or gitops. Empty (the default) writes nothing.",
+      "enum": [
+        "",
+        "file",
+        "gitops"
+      ]
+    },
     "encrypted": {
       "type": "object",
       "properties": {

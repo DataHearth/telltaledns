@@ -636,7 +636,7 @@ Workspace crates set `publish = false`, so the short prefix can't collide on cra
   - `api`: the primary's file plus UI/API edits, as today.
 
   The authority can only be changed by an explicit, audited `telltale cluster set-authority` run on the current primary, which bumps the epoch.
-- **Each node declares how its own configuration is managed** with `[cluster] config_source = "gitops" | "file"` (the Helm chart sets `gitops`), and reports it in its Hello. The Cluster page shows it next to every node.
+- **Each node declares how its own configuration is managed** with `[cluster] config_source = "gitops" | "file"` (the Helm chart writes it when its `configSource` value is set, `file` or `gitops`: empty by default, ADR-280), and reports it in its Hello. The Cluster page shows it next to every node.
 - **Only matching nodes may be primary.**
   - Under `gitops` authority, only `gitops` nodes are eligible to publish configuration: `cluster init` on a non-GitOps node refuses `--config-authority gitops`, and elections and promotions skip ineligible nodes.
   - Under `api`, any eligible node may be primary.
@@ -768,7 +768,7 @@ Should the cap be raised, the 64th group keeps its row and every later one count
   - Re-applying a conflict on the current primary arrives with write forwarding (T5.7); until then the page shows what changed, and the owner re-makes the change on the primary.
 - **Config authority (ADR-048):**
   - `cluster init --config-authority gitops|api` is recorded in the signed registry (default `api`).
-  - `[cluster] config_source = "gitops" | "file"` is node-local (the Helm chart sets `gitops`), reported in Hello, and shown per node on the Cluster page.
+  - `[cluster] config_source = "gitops" | "file"` is node-local (the Helm chart writes it when its `configSource` value is set: ADR-280), reported in Hello, and shown per node on the Cluster page.
   - Under `gitops` authority, API config writes return `409 gitops_managed` on every node.
 
 **Consequences:**

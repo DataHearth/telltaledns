@@ -432,7 +432,7 @@
       "summary": "An API token for an AI assistant or automation that can do only the permissions you tick, must say why it changes anything, and can be switched off for the whole cluster at once.",
       "when": "You want an assistant to answer \"why is the TV slow?\" or tidy up device names, without giving it your account.",
       "example": "A read-only API token for an assistant with statistics and device names; a second one, restricted to the kids group, that can rename those devices; a third that may only run the failover test.",
-      "caution": "analytics:read shows statistics and top lists, and for each device the names it asks most and the domains it looked up; querylog:read shows the query log: who asked for what, when, and the answer. Revoke an API token here, or switch every agent token off with [agents] enabled = false.",
+      "caution": "analytics:read shows statistics and top lists, health, the cluster, the cache (and what it holds for any named domain), the node's network interfaces and addresses, and for each device the names it asks most, how its queries are spaced, which nodes it asks and the domains it looked up; querylog:read shows the query log: who asked for what, when, and the answer. The guide's table lists every area of each permission. Revoke an API token here, or switch every agent token off with [agents] enabled = false.",
       "docs": "web-ui-api-and-agents#ai-agents-and-automation"
     },
     {

@@ -538,8 +538,8 @@ async fn ups_014_ctl_failover_test_stop_and_status() {
     assert_eq!(f.calls().last().map(String::as_str), Some("GET local"));
 }
 
-/// REQ: UPS-014, AGT-003 (ADR-277) — `stop` says why in the reason header, as `start` does (an API
-/// token for agent tools is refused with 400 on a change that gives none): the default is the
+/// REQ: UPS-014, AGT-003 (ADR-277) — `stop` says why in the reason header, as `start` does (an
+/// API token for agent tools is refused with 400 on a change that gives none): the default is the
 /// command itself, `--reason` replaces it, every node gets it; a read (`status`) sends none.
 #[tokio::test]
 async fn ups_014_ctl_failover_test_stop_says_why_in_the_reason_header() {

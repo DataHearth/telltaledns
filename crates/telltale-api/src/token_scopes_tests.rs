@@ -276,8 +276,10 @@ fn agt_004_descriptions_say_what_the_routes_behind_them_show_or_do() {
 }
 
 /// The hand-written table of permissions in the running guide has one row for each permission the
-/// server lists, in the server's order, and the role it needs and its group are the server's (the
-/// rows are read cell by cell, not searched for substrings).
+/// server lists, in the server's order, and the role it needs, its group and its text are the
+/// server's, the text word for word (the rows are read cell by cell, not searched for substrings;
+/// the only thing taken off a cell is the space around it, and no description has a `|` that would
+/// split a row).
 #[test]
 fn agt_004_the_running_guides_table_lists_every_permission() {
     let guide = include_str!("../../../docs/running/web-ui-api-and-agents.md");
@@ -286,7 +288,7 @@ fn agt_004_the_running_guides_table_lists_every_permission() {
         .skip_while(|l| !l.starts_with("| Permission | Needs | Group | Allows |"))
         .skip(2)
         .take_while(|l| l.starts_with('|'));
-    for (id, _, group) in SCOPES {
+    for (id, description, group) in SCOPES {
         let row = rows
             .next()
             .unwrap_or_else(|| panic!("`{id}` has no row in the guide"));
@@ -300,7 +302,14 @@ fn agt_004_the_running_guides_table_lists_every_permission() {
             ),
             "the guide's row for `{id}`: permission, the role it needs, and its group"
         );
-        assert!(cells[4].len() > 20, "`{id}` says what it allows");
+        assert!(
+            !description.contains('|'),
+            "`{id}`: a bar in a description would split the guide's row"
+        );
+        assert_eq!(
+            cells[4], *description,
+            "the guide's text for `{id}` is the server's, word for word"
+        );
     }
     assert_eq!(
         rows.next(),
@@ -311,7 +320,7 @@ fn agt_004_the_running_guides_table_lists_every_permission() {
 
 /// The answer is the consts: the same ids in the same order, `needs` from the role each asks of an
 /// owner, `default` from the default set and `group` as classified, and nothing else (the alias is
-/// not listed). The same for a role token and a session.
+/// not listed). The same for an API token with a role and a session.
 #[tokio::test]
 async fn agt_004_the_catalogue_endpoint_answers_what_the_consts_say() {
     let (app, _) = app();
@@ -385,11 +394,11 @@ async fn agt_004_the_catalogue_endpoint_is_for_any_signed_in_person_and_nobody_e
             "{who}: {v}"
         );
     }
-    // Their own sign-in is the control: the same token reads what it holds.
+    // Their own sign-in is the control: the same API token reads what it holds.
     let (s, _, _) = send(&app, get_as(&narrow, "/api/v1/stats/summary")).await;
     assert_eq!(s, StatusCode::OK);
 
-    // A wall display session (its code is a token the owner marked as a display).
+    // A wall display session (its code is an API token the owner marked as a display).
     let code = bearer_for(&app, "wall-owner", auth::Role::Admin, "read");
     app.auth
         .state()
@@ -418,8 +427,8 @@ async fn agt_004_the_catalogue_endpoint_is_for_any_signed_in_person_and_nobody_e
     );
 }
 
-/// The static `scopes` path sits beside `DELETE /api/v1/tokens/{id}`: a token is still revoked by
-/// its id, the catalogue is still read, and `scopes` is not an id that can be revoked.
+/// The static `scopes` path sits beside `DELETE /api/v1/tokens/{id}`: an API token is still revoked
+/// by its id, the catalogue is still read, and `scopes` is not an id that can be revoked.
 #[tokio::test]
 async fn agt_004_the_catalogue_path_does_not_collide_with_revoking_a_token() {
     let (app, _) = app();
@@ -453,9 +462,9 @@ async fn agt_004_the_catalogue_path_does_not_collide_with_revoking_a_token() {
     .await;
     assert!(
         s.is_client_error(),
-        "scopes is no token id to revoke: {s} {v}"
+        "scopes is no API token id to revoke: {s} {v}"
     );
-    // The list of tokens: the revoked one is gone and the admin's own is still there.
+    // The list of API tokens: the revoked one is gone and the admin's own is still there.
     let (s, _, v) = send(&app, get_as(&app.bearer, "/api/v1/tokens")).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let names: Vec<&str> = v["items"]
@@ -468,7 +477,7 @@ async fn agt_004_the_catalogue_path_does_not_collide_with_revoking_a_token() {
 }
 
 /// The role the catalogue says a permission needs is the role the server asks for when an API token
-/// is made: for each permission, a viewer, an operator and an admin each make a token holding only
+/// is made: for each permission, a viewer, an operator and an admin each make an API token holding only
 /// that one, and are refused (403, naming the role) exactly when their role is below `needs`. An
 /// operator is refused `ops:failover_test`, the one the picker's failover-test use turns on.
 #[tokio::test]

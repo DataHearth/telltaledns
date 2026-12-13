@@ -2,10 +2,10 @@
 // server's own list (GET /api/v1/tokens/scopes): the checklist has exactly the permissions the server lists, grouped Read, Change and
 // Wide effect, each box named by the server's text and its id; a permission the server adds shows up with no change to the page; Create
 // is off with nothing ticked (with a hint) and on with one, and the request carries exactly what is ticked; a viewer or an operator
-// sees what is above their role disabled with a marker, and the role choice of the other kind does the same; a token made with
-// `ops:failover_test` and `analytics:read` reaches the failover test and is refused the users; when the list cannot be read the form
-// says so, keeps Create off for chosen permissions and still makes a role token; the token list marks a token that holds a wide
-// permission; the page fits 360 px. Expects the admin 1-ui.spec.ts leaves; run alone, the first `beforeAll` makes it (as
+// sees what is above their role disabled with a marker, and the role choice of the other kind does the same; an API token made with
+// `ops:failover_test` and `analytics:read` reaches the failover test and is refused the users; after an API token is made the form
+// starts again from the defaults; when the list cannot be read the form says so, keeps Create off for chosen permissions and still
+// makes an API token with a role; the list of API tokens marks one that holds a wide permission; the page fits 360 px. Expects the admin 1-ui.spec.ts leaves; run alone, the first `beforeAll` makes it (as
 // 19-failover-test-panel.spec.ts does). What the file makes it removes again.
 import { expect, request, test, type Browser, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
@@ -112,7 +112,7 @@ const box = (page: Page, id: string) => fieldset(page).locator(boxSelector(id));
 const labelOf = (page: Page, id: string) => fieldset(page).locator('label').filter({ has: page.locator(boxSelector(id)) });
 const create = (page: Page) => page.getByRole('button', { name: 'Create token' });
 
-/** The tokens tab with the form for chosen permissions open and its list read. */
+/** The API tokens tab with the form for chosen permissions open and its list read. */
 async function openChosen(page: Page, query = '') {
   await page.goto(`/${query}#/settings?tab=tokens`);
   await page.getByLabel('Kind', { exact: true }).selectOption('agent');
@@ -215,12 +215,12 @@ test('api_003 Create is off with nothing ticked (with a hint) and on with one; t
   expect(body.scopes).toEqual(['ops:cache']);
   expect('group' in body, 'All groups sends no group').toBe(false);
   await expect(page.locator('.new-token')).toBeVisible();
-  // The token list says what the new token holds.
+  // The list of API tokens says what the new one holds.
   await expect(page.locator('table tr').filter({ hasText: uniq('ticks') })).toContainText('ops:cache');
   await dropTokens(page);
 });
 
-test('api_003 a token with ops:failover_test and analytics:read made in the page reaches the failover test and is refused the users', async ({ page, baseURL }) => {
+test('api_003 an API token with ops:failover_test and analytics:read made in the page reaches the failover test and is refused the users', async ({ page, baseURL }) => {
   await signIn(page);
   await openChosen(page);
   await box(page, 'config:read').uncheck();
@@ -325,7 +325,7 @@ for (const [who, name, role] of [['a viewer', VIEWER, 'viewer'], ['an operator',
 
 // ---- when the list cannot be read
 
-test('api_003 when the list of permissions cannot be read the form says so, keeps Create off for chosen permissions and still makes a role token', async ({ page }) => {
+test('api_003 when the list of permissions cannot be read the form says so, keeps Create off for chosen permissions and still makes an API token with a role', async ({ page }) => {
   await signIn(page);
   await page.route('**/api/v1/tokens/scopes', (r) => r.fulfill({ status: 500, contentType: 'application/problem+json', json: { status: 500, code: 'internal', title: 'broken', detail: 'the list is down' } }));
   await page.goto('/#/settings?tab=tokens');
@@ -335,7 +335,7 @@ test('api_003 when the list of permissions cannot be read the form says so, keep
   await expect(fieldset(page).locator('input[type="checkbox"]')).toHaveCount(0);
   await page.getByLabel('Token name').fill(uniq('down'));
   await expect(create(page)).toBeDisabled();
-  // A role token needs no list.
+  // An API token with a role needs no list.
   await page.getByLabel('Kind', { exact: true }).selectOption('user');
   await expect(fieldset(page)).toHaveCount(0);
   await expect(create(page)).toBeEnabled();
@@ -345,9 +345,9 @@ test('api_003 when the list of permissions cannot be read the form says so, keep
   await dropTokens(page);
 });
 
-// ---- the token list
+// ---- the list of API tokens
 
-test('agt_004 the token list marks a token that holds a wide permission, and only that', async ({ page }) => {
+test('agt_004 the list of API tokens marks one that holds a wide permission, and only that', async ({ page }) => {
   await signIn(page);
   const csrf = await csrfOf(page);
   for (const [name, scopes] of [['wide', ['analytics:read', 'ops:failover_test']], ['plain', ['analytics:read', 'config:read']]] as const) {

@@ -301,6 +301,8 @@
   let catalogue = $state<S['TokenScope'][] | null>(null);
   let catalogueError = $state<unknown>(null);
   let catalogueAsked = false;
+  /** What the form ticks when it starts, and again after an API token is made: what the server defaults to, among what this role may give. */
+  const defaultTicks = (c: S['TokenScope'][]) => c.filter((x) => x.default && can(x.needs)).map((x) => x.id);
   $effect(() => {
     if (tab !== 'tokens' || catalogue || catalogueAsked) return;
     if (tokenKind !== 'agent' && !tokens.some((x) => x.kind === 'agent')) return;
@@ -310,7 +312,7 @@
       .then((c) => {
         catalogue = c.scopes;
         catalogueError = null;
-        tokenScopes = c.scopes.filter((x) => x.default && can(x.needs)).map((x) => x.id);
+        tokenScopes = defaultTicks(c.scopes);
       })
       .catch((err) => {
         catalogueError = err;
@@ -352,7 +354,10 @@
         );
         newToken = made.token;
         copied.token.reset();
+        // The form starts again (REQ: API-011): the name is cleared, the permissions go back to the defaults and the group to All groups; the kind stays.
         tokenName = '';
+        tokenScopes = defaultTicks(catalogue ?? []);
+        tokenGroup = '';
         await loadTokens();
       } catch (err) {
         tokenError = err;

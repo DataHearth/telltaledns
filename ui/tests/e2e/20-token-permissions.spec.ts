@@ -245,6 +245,47 @@ test('api_003 a token with ops:failover_test and analytics:read made in the page
   await dropTokens(page);
 });
 
+// ---- the form after an API token is made
+
+test('api_011 after an API token is made the form starts again from the defaults: only what the server defaults to is ticked, All groups, and the kind stays', async ({ page }) => {
+  await signIn(page);
+  const list = await serverList(page);
+  const defaults = list.filter((s) => s.default).map((s) => s.id).sort();
+  await openChosen(page);
+  const group = page.getByRole('combobox', { name: 'Group' });
+  // A wide permission and a change one ticked, a default unticked, a group chosen.
+  await box(page, 'ops:failover_test').check();
+  await box(page, 'ops:cache').check();
+  await box(page, 'config:read').uncheck();
+  await group.selectOption('lab');
+  await page.getByLabel('Token name').fill(uniq('again'));
+  const [first] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith('/api/v1/tokens') && r.method() === 'POST'),
+    create(page).click(),
+  ]);
+  expect((first.postDataJSON().scopes as string[]).sort()).toEqual(['analytics:read', 'ops:cache', 'ops:failover_test']);
+  expect(first.postDataJSON().group).toBe('lab');
+  await expect(page.locator('.new-token')).toBeVisible();
+  // The form is back to the server's defaults (the wide one too) and All groups; the kind stays.
+  for (const s of list) {
+    if (s.default) await expect(box(page, s.id), `${s.id} is ticked again`).toBeChecked();
+    else await expect(box(page, s.id), `${s.id} is not ticked`).not.toBeChecked();
+  }
+  await expect(group).toHaveValue('');
+  await expect(page.getByLabel('Token name')).toHaveValue('');
+  await expect(page.getByLabel('Kind', { exact: true })).toHaveValue('agent');
+  await expect(fieldset(page)).toBeVisible();
+  // A second API token made now holds only the defaults and has no group.
+  await page.getByLabel('Token name').fill(uniq('again-2'));
+  const [second] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith('/api/v1/tokens') && r.method() === 'POST'),
+    create(page).click(),
+  ]);
+  expect((second.postDataJSON().scopes as string[]).sort()).toEqual(defaults);
+  expect('group' in second.postDataJSON(), 'All groups sends no group').toBe(false);
+  await dropTokens(page);
+});
+
 // ---- who may give what
 
 for (const [who, name, role] of [['a viewer', VIEWER, 'viewer'], ['an operator', OPERATOR, 'operator']] as const) {

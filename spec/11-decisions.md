@@ -6119,7 +6119,7 @@ REQ: UPS-006, CLU-010.
 - A probe is an attempt in the backup's health like any other, so a backup that fails its probes can open its own breaker, as an upstream that fails any attempt does.
 - Tests: `ups_014_*` in `telltale-upstream` (`group.rs`, `tests/backup.rs`: the order for all five strategies, the deadline to the nanosecond, the cap, the refusals, the counted allocation, a counting stub that a fast backup keeps at zero and a slow or failing one lets in), in `telltale` (`failover_test.rs` and its `tests.rs` and `probe_tests.rs`, `api_backend_failover_test_tests.rs`, `ctl_failover_test_tests.rs`) and in `telltale-api` (`failover_test_api.rs`, `auth/agent.rs`, `mcp.rs`, `tests.rs`).
 
-**Not done (T44.8 or later):** the web UI; an alert option for the test; a median and a 95th percentile per backup; node-wide deltas; `RouteInfo.backupInUse`; persisted results; a cluster-wide start; scheduled tests; tests by client or name; a test of the return after a real recovery.
+**The web UI is T44.8, and it is done:** the Test failover button, panel, bar and result on the Upstreams page (an admin in Advanced view; it calls the routes above and changes nothing else). **Not done (later):** an alert option for the test; a median and a 95th percentile per backup; node-wide deltas; `RouteInfo.backupInUse`; persisted results; a cluster-wide start; scheduled tests; tests by client or name; a test of the return after a real recovery.
 
 REQ: UPS-014, UPS-013, OPS-010, OBS-011, OBS-033, API-004, AGT-001.
 

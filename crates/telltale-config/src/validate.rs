@@ -2037,6 +2037,22 @@ fn unsupported_scheme(text: &str) -> String {
     }
 }
 
+/// REQ: UPS-006 (ADR-276) — `[[upstream]] max_backoff_secs` is from 10 to 300 seconds (the first
+/// wait of a benched upstream, and the longest wait there always was).
+fn max_backoff_secs(p: &str, secs: u32, r: &mut Report<'_>) {
+    use crate::schema::{
+        UPSTREAM_MAX_BACKOFF_SECS_MAX as MAX, UPSTREAM_MAX_BACKOFF_SECS_MIN as MIN,
+    };
+    if !(MIN..=MAX).contains(&secs) {
+        r.err(
+            format!("{p}.max_backoff_secs"),
+            format!(
+                "must be between {MIN} and {MAX} (seconds): the longest a benched upstream waits before it is checked again"
+            ),
+        );
+    }
+}
+
 /// Validates upstreams and returns the set of their names.
 fn upstreams<'c>(cfg: &'c Config, r: &mut Report<'_>) -> HashSet<&'c str> {
     let mut names = HashSet::new();
@@ -2127,20 +2143,7 @@ fn upstreams<'c>(cfg: &'c Config, r: &mut Report<'_>) -> HashSet<&'c str> {
         if u.pool_size == 0 {
             r.err(format!("{p}.pool_size"), "must be at least 1");
         }
-        // REQ: UPS-006 (ADR-276)
-        if !(crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MIN
-            ..=crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MAX)
-            .contains(&u.max_backoff_secs)
-        {
-            r.err(
-                format!("{p}.max_backoff_secs"),
-                format!(
-                    "must be between {} and {} (seconds): the longest a benched upstream waits before it is checked again",
-                    crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MIN,
-                    crate::schema::UPSTREAM_MAX_BACKOFF_SECS_MAX
-                ),
-            );
-        }
+        max_backoff_secs(&p, u.max_backoff_secs, r);
         if u.tls_insecure_skip_verify {
             r.warn(format!(
                 "{p}.tls_insecure_skip_verify: certificate verification is DISABLED for upstream `{}`",

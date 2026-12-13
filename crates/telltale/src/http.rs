@@ -155,14 +155,18 @@ impl Sources {
     }
 
     /// REQ: OBS-015 (ADR-280) — [`Sources::set_running`], and whether the merge of the stored
-    /// settings into it was refused: what a reload that went through says about itself, so the flag
-    /// follows the configuration the node runs (`None`: applied, or nothing to apply).
+    /// settings into it was refused: what the load or the reload that made `config` says about
+    /// itself ([`LoadNotes`](crate::replication::LoadNotes)), so the flag follows the configuration
+    /// the node runs (no refusal: applied, or nothing to apply). The one function the start-up and
+    /// every reload put the running configuration in force with; the test
+    /// `obs_015_the_start_up_and_the_reload_put_their_configuration_in_force_through_one_function`
+    /// pins that they do.
     pub(crate) fn set_running_checked(
         &self,
         config: Arc<telltale_config::Config>,
-        received: Option<serde_json::Value>,
-        refused: Option<crate::managed::Refused>,
+        notes: crate::replication::LoadNotes,
     ) {
+        let (received, refused) = notes.into_parts();
         self.set_running(config, received);
         self.stored_refused.store(refused.map(Arc::new));
     }

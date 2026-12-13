@@ -1920,13 +1920,9 @@ pub(crate) async fn serve(files: Vec<PathBuf>, cfg: Config) -> io::Result<()> {
     };
     // REQ: UPS-011, CLU-003 (ADR-251) — what this node holds as received when it runs less of it.
     // REQ: OBS-015 (ADR-280) — and whether the merge with the settings saved from the web UI or API
-    // was refused at start-up: the load that made `cfg` says so, as every reload after it does.
-    let (received_shared, stored_refused) = if files_unread {
-        (None, None)
-    } else {
-        let (_, shared, refused) = crate::replication::effective_received_checked(&own_files);
-        (shared, refused)
-    };
+    // was refused at start-up: the load that made `cfg` says so, as every reload after it does. Both
+    // are stored with the running configuration below, by the function a reload stores them with.
+    let load_notes = crate::replication::notes_at_start(&own_files, files_unread);
     let running_config = Arc::new(cfg.clone());
     let sources = Arc::new(http::Sources {
         metrics: Arc::clone(&pipeline.metrics),
@@ -1948,14 +1944,12 @@ pub(crate) async fn serve(files: Vec<PathBuf>, cfg: Config) -> io::Result<()> {
         lists: ArcSwapOption::empty(),
         qlog: qlog_stats,
         config: ArcSwap::new(Arc::clone(&running_config)),
-        running: ArcSwapOption::from_pointee(crate::http::Running {
-            config: running_config,
-            received_shared,
-        }),
+        // Both are empty here and set right after the value is built, by `set_running_checked`.
+        running: ArcSwapOption::empty(),
         file_config: ArcSwap::from_pointee(own_files),
         managed_base: ArcSwapOption::new(managed_base),
         files_unread: std::sync::atomic::AtomicBool::new(files_unread),
-        stored_refused: ArcSwapOption::new(stored_refused.map(Arc::new)),
+        stored_refused: ArcSwapOption::empty(),
         config_files: files.clone(),
         update: Arc::new(std::sync::Mutex::new(crate::updates::initial(
             cfg.updates.check,
@@ -1989,6 +1983,9 @@ pub(crate) async fn serve(files: Vec<PathBuf>, cfg: Config) -> io::Result<()> {
         traces,
         client_history: Arc::clone(&client_history),
     });
+    // REQ: UPS-011, CLU-003, OBS-015 (ADR-251, ADR-280) — the running configuration with what its
+    // load says besides it; nothing reads `Sources` before this line.
+    sources.set_running_checked(running_config, load_notes);
     // REQ: FLT-005, CLU-002 (ADR-220) — the groups follow the site this node announces, read from its
     // identity file whenever a policy is built (at start and on every reload). A node that created or
     // joined the cluster while it started (the Helm chart's pods) built its first policy before the
@@ -2406,10 +2403,11 @@ async fn reload(
         error!("reload failed: configuration invalid; still serving the previous configuration");
         return false;
     };
-    // REQ: OBS-015 (ADR-280) — `refused`: the merge with the settings saved from the web UI or API
-    // was refused and the node runs without them; it is stored with the configuration below, so a
-    // reload that doesn't refuse clears it, and one that fails before the swap leaves it as it was.
-    let (new, received, refused) = crate::replication::effective_received_checked(&file);
+    // REQ: OBS-015 (ADR-280) — `notes` says whether the merge with the settings saved from the web
+    // UI or API was refused (the node then runs without them); it is stored with the configuration
+    // below, so a reload that doesn't refuse clears it, and one that fails before the swap leaves it
+    // as it was.
+    let (new, notes) = crate::replication::effective_received_checked(&file);
     // Unchanged upstream config keeps the running router: its health state, pooled
     // connections, and bootstrap cache survive the reload (T2.7).
     let same_upstreams = current.upstream == new.upstream
@@ -2505,8 +2503,9 @@ async fn reload(
         .files_unread
         .store(false, std::sync::atomic::Ordering::Release);
     // REQ: UPS-011, CLU-003 (ADR-251) — what the node runs and the shared part it received go in
-    // as one value, so the publisher never reads one without the other.
-    sources.set_running_checked(Arc::new(new.clone()), received, refused);
+    // as one value, so the publisher never reads one without the other; REQ: OBS-015 (ADR-280) —
+    // with the refusal, by the function the start-up stores them with.
+    sources.set_running_checked(Arc::new(new.clone()), notes);
     *current = new;
     // REQ: FLT-017 — a `[[kubernetes.map]]` rule or a group change reaches the workload table
     // before the next query, not on the watcher's next tick.

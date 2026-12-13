@@ -53,12 +53,13 @@ fn store_files(src: &Sources, file: Config) {
 /// (here, the ones kept), and the configuration in effect for this node's role
 /// (`replication::effective_received_checked`), stored as the reload stores them
 /// (`Sources::set_running_checked`: the configuration, what it received, and whether the stored
-/// settings were refused).
+/// settings were refused). The scan `obs_015_the_start_up_and_the_reload_put_their_configuration_
+/// in_force_through_one_function` pins that `server::reload` makes these two calls and no other.
 fn reload(src: &Sources) {
     let file = (*src.file_config.load_full()).clone();
-    let (new, received, refused) = crate::replication::effective_received_checked(&file);
+    let (new, notes) = crate::replication::effective_received_checked(&file);
     store_files(src, file);
-    src.set_running_checked(Arc::new(new), received, refused);
+    src.set_running_checked(Arc::new(new), notes);
 }
 
 /// Makes `dir` a primary promoted from replica: a cluster member that was a replica in epoch 1 and
@@ -4807,22 +4808,170 @@ async fn obs_015_a_promoted_primary_that_carries_on_says_it_runs_without_its_sto
     assert_eq!(not_applied(&n), vec![]);
 }
 
-/// REQ: OBS-015, CLU-003 (ADR-047, ADR-280) — a replica applies no stored settings (its
-/// configuration is the files' node-only sections and the cluster's shared ones), so nothing is
-/// refused and it says nothing, whatever the store holds; a primary that is not promoted (its own
-/// files and entries) says it as a standalone node does.
+/// REQ: OBS-015, CLU-003 (ADR-047, ADR-280) — a replica that has applied a cluster version applies
+/// no stored settings (its configuration is the files' node-only sections and the cluster's shared
+/// ones), so nothing is refused and it says nothing, whatever the store holds; a primary that is
+/// not promoted (its own files and entries) says it as a standalone node does.
 #[tokio::test]
-async fn obs_015_a_replica_applies_no_stored_settings_so_it_refuses_none() {
+async fn obs_015_a_replica_that_applies_a_cluster_version_applies_no_stored_settings_so_it_refuses_none()
+ {
     use telltale_cluster::node::Role;
     let n = Node::promoted(config(OWN), &config(INHERITED));
     save_role(&n, Role::Replica, 1);
     n.store(crate::managed::CLIENT, "kids-tv", &refused_device());
     assert!(
         not_applied(&n).is_empty(),
-        "a replica doesn't merge what is stored"
+        "a replica that applies a cluster version doesn't merge what is stored"
     );
     assert!(!n.has_device("kids-tv"));
     let first = Node::first_primary(config(OWN));
     first.store(crate::managed::CLIENT, "kids-tv", &refused_device());
     assert_eq!(not_applied(&first).len(), 1, "a primary on its own files");
+}
+
+/// REQ: OBS-015, CLU-003 (ADR-047, ADR-280) — a replica that has applied no cluster version yet, and
+/// a node whose cluster version is not usable (it goes on with its own files), merge the stored
+/// settings as a standalone node does, so a refusal of them is said there too.
+#[tokio::test]
+async fn obs_015_a_replica_without_a_usable_cluster_version_merges_the_stored_settings_and_can_say_so()
+ {
+    use telltale_cluster::node::Role;
+    use telltale_cluster::sync::{ClusterManifest, blob_ref};
+    // No version applied yet: nothing in `applied.json`.
+    let none = Node::first_primary(config(OWN));
+    save_role(&none, Role::Replica, 1);
+    none.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert_eq!(not_applied(&none).len(), 1, "no applied version");
+    none.unstore(crate::managed::CLIENT, "kids-tv");
+    assert_eq!(not_applied(&none), vec![]);
+
+    // A version applied, and the blob it names is not in the store: unusable.
+    let n = Node::promoted(config(OWN), &config(INHERITED));
+    save_role(&n, Role::Replica, 1);
+    let path = telltale_cluster::node::dir_of(&data_dir(&n)).join("applied.json");
+    let mut applied: ClusterManifest =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    applied.config = blob_ref("config.json", b"a version that was never stored");
+    std::fs::write(&path, serde_json::to_vec_pretty(&applied).unwrap()).unwrap();
+    n.store(crate::managed::CLIENT, "kids-tv", &refused_device());
+    assert_eq!(not_applied(&n).len(), 1, "an unusable cluster version");
+    assert!(!n.has_device("kids-tv"), "the files stand");
+}
+
+/// REQ: OBS-015 (ADR-280) — the load at start-up says what a reload says: the same read of the
+/// files, stored by the same function. A node that starts with a stored setting the merge refuses
+/// lists the reason from the start; with the files unread nothing was merged, so nothing is said;
+/// a store the merge accepts says nothing.
+#[tokio::test]
+async fn obs_015_the_start_up_load_says_when_the_stored_settings_are_refused() {
+    let n = Node::standalone(config(OWN));
+    // Stored since the last load, with no reload: the flag is as that load left it.
+    n.auth
+        .state()
+        .put_managed(
+            crate::managed::CLIENT,
+            "kids-tv",
+            &refused_device().to_string(),
+            None,
+            None,
+            0,
+            "earlier",
+        )
+        .unwrap();
+    assert_eq!(not_applied(&n), vec![]);
+    let file = (*n.src.file_config.load_full()).clone();
+    let start = |files_unread: bool| {
+        n.src.set_running_checked(
+            n.src.config.load_full(),
+            crate::replication::notes_at_start(&file, files_unread),
+        );
+    };
+    start(false);
+    let found = not_applied(&n);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].level, "degraded");
+    assert_eq!(
+        found[0].params.get("path"),
+        Some(&telltale_api::health_overview::CodedParam::from(
+            "client[1].groups[0]"
+        )),
+        "{found:?}"
+    );
+    start(true);
+    assert_eq!(not_applied(&n), vec![], "files unread: nothing was merged");
+    start(false);
+    assert_eq!(not_applied(&n).len(), 1);
+    n.auth
+        .state()
+        .delete_managed(crate::managed::CLIENT, "kids-tv", None)
+        .unwrap();
+    start(false);
+    assert_eq!(not_applied(&n), vec![], "a store the merge accepts");
+}
+
+/// REQ: OBS-015, UPS-011, CLU-003 (ADR-251, ADR-280) — the start-up and the reload put the running
+/// configuration in force through one function, `Sources::set_running_checked`, with the value the
+/// read of the files made (`LoadNotes`, which holds the refusal): the tests above run that function
+/// and the reads; this scan holds the two production call sites to them. It reads the text of
+/// `server.rs` (white space left out): in `serve`, the notes come from `notes_at_start` over the
+/// node's own files and the `Sources` is built with `running` and `stored_refused` empty, then
+/// `set_running_checked` fills them; in `reload`, the notes come from the same read as the
+/// configuration and go into `set_running_checked` as they are. Neither names `LoadNotes` (a value
+/// made there could leave the refusal out) or calls `set_running`, which takes no refusal. A site
+/// rewritten in another shape fails this on purpose: change the scan with it.
+#[test]
+fn obs_015_the_start_up_and_the_reload_put_their_configuration_in_force_through_one_function() {
+    let server = include_str!("server.rs");
+    // One function's text, white space left out: from its signature to the closing brace at the margin.
+    let text = |signature: &str| -> String {
+        let from = server
+            .find(signature)
+            .unwrap_or_else(|| panic!("`{signature}` is not in server.rs"));
+        let rest = &server[from..];
+        let end = rest.find("\n}\n").map_or(rest.len(), |i| i + 3);
+        rest[..end].split_whitespace().collect()
+    };
+    let serve = text("pub(crate) async fn serve(");
+    let reload = text("async fn reload(");
+    let once = |site: &str, text: &str, what: &str| {
+        assert_eq!(
+            text.matches(what).count(),
+            1,
+            "`{what}` must be in {site} exactly once"
+        );
+    };
+    once(
+        "serve",
+        &serve,
+        "letload_notes=crate::replication::notes_at_start(&own_files,files_unread);",
+    );
+    once("serve", &serve, "running:ArcSwapOption::empty(),");
+    once("serve", &serve, "stored_refused:ArcSwapOption::empty(),");
+    once(
+        "serve",
+        &serve,
+        "sources.set_running_checked(running_config,load_notes);",
+    );
+    once(
+        "reload",
+        &reload,
+        "let(new,notes)=crate::replication::effective_received_checked(&file);",
+    );
+    once(
+        "reload",
+        &reload,
+        "sources.set_running_checked(Arc::new(new.clone()),notes);",
+    );
+    for (site, text) in [("serve", &serve), ("reload", &reload)] {
+        once(site, text, "set_running_checked(");
+        assert!(!text.contains(".set_running("), "{site} stores no refusal");
+        assert!(
+            !text.contains("LoadNotes"),
+            "{site} makes no notes of its own"
+        );
+        assert!(
+            !text.contains("stored_refused.store"),
+            "{site}: only the one function stores it"
+        );
+    }
 }

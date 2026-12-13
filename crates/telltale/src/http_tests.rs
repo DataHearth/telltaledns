@@ -253,10 +253,12 @@ async fn obs_015_a_node_without_its_stored_settings_stays_ready() {
     // The load or reload refused the stored settings.
     src.set_running_checked(
         src.config.load_full(),
-        None,
-        Some(crate::managed::Refused {
-            path: Some("client[1].groups[0]".into()),
-        }),
+        crate::replication::LoadNotes::with(
+            None,
+            Some(crate::managed::Refused {
+                path: Some("client[1].groups[0]".into()),
+            }),
+        ),
     );
     let h = api.health();
     let r = h
@@ -270,7 +272,10 @@ async fn obs_015_a_node_without_its_stored_settings_stays_ready() {
     assert_eq!(get("/readyz?startup=1").await.0, 200);
     assert_eq!(get("/healthz").await.0, 200);
     // The next one that isn't refused clears it.
-    src.set_running_checked(src.config.load_full(), None, None);
+    src.set_running_checked(
+        src.config.load_full(),
+        crate::replication::LoadNotes::default(),
+    );
     assert!(!codes(&api).contains(&"stored_settings_not_applied".to_owned()));
     assert_eq!(get("/readyz").await, ready);
 }

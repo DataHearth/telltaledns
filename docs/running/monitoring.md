@@ -100,14 +100,14 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations:
-          summary: "{{ $labels.instance }}: group {{ $labels.group }} has run on its backup upstreams for 2 minutes (every regular member is benched)"
+          summary: "{{ $labels.instance }}: group {{ $labels.group }} has had no regular member answering for 2 minutes (it runs on its backup upstreams, or nothing in it answers)"
       - alert: TelltaleDNSBackupAnswered
         expr: increase(telltale_upstream_group_backup_answers_total[15m]) > 0
         labels: {severity: info}
         annotations:
           summary: "{{ $labels.instance }}: a backup upstream answered for group {{ $labels.group }} in the last 15 minutes"
 ```
-The first rule fires for a node that stays on its backups; the second also for a member that keeps being benched and closed again.
+The first rule fires for a node that stays on its backups; the second also for a member that keeps being benched and closed again. The gauge is also 1 while the backups are benched too (nothing in the group answers), so the first rule fires then as well; the alert kinds `group_on_backup` and `upstream_group_down` ([Groups on their backups](#groups-on-their-backups)) tell the two apart.
 
 ### Service health page
 **Monitor → Health** answers "is the service working, and if not, what and since when?" on one page, in about ten seconds. It reads the [Service health overview](web-ui-api-and-agents.md#service-health-overview) of the node you are signed in to (the whole cluster, with every node's part), puts no health model of its own on top of it, and links to the page that is for looking into each part. `#/health?range=1h`, `6h` (the default), `24h` or `7d` sets the range.
@@ -533,10 +533,12 @@ Rules watch:
 | `when` | Alerts when | One alert per |
 |---|---|---|
 | `upstream_down` | an upstream is benched (its circuit breaker is open) | upstream |
+| `group_on_backup` | every regular upstream of a group is benched and one of its [backups](../running.md#backup-upstreams) answers (see [Groups on their backups](#groups-on-their-backups)) | node and group |
+| `upstream_group_down` | nothing in a group answers: its regular upstreams and its backups are all benched, or a group without backups has all its upstreams benched | node and group |
 | `node_down` | a cluster node isn't connected | node |
 | `list_failing` | a list fails to update | list |
 | `list_stale` | a URL list's content hasn't changed in `stale_after_days` (default 30; see [Lists that stopped changing](../running.md#lists-that-stopped-changing)) | list |
-| `servfail_rate` | SERVFAIL above `threshold` % (default 5) over 5 minutes, at least 50 queries | node |
+| `servfail_rate` | SERVFAIL above `threshold` % (default 5) over 5 minutes, at least 50 queries | cluster |
 | `anomaly` | a [device anomaly](#device-anomalies) is found, unless it is acknowledged or [muted](#muting-a-kind-of-finding-for-a-device) | finding |
 | `update_available` | a newer TelltaleDNS build is out | version |
 | `sync_lag` | a replica (never a witness) is behind the primary's configuration (set `for_secs`, say 300, so a normal sync stays quiet) | node |
@@ -555,7 +557,7 @@ Rules watch:
 - **Nodes in maintenance** are left out of the per-node conditions, and an alert about one that was firing resolves with "(maintenance)". When the window ends, `for_secs` counts from zero. The Alerts page says whose alerts are paused, until when.
 - A condition must hold for `for_secs` (60 by default) before the alert goes out, so a short blip stays quiet; when it clears, a "Resolved" message follows. Anomalies, updates, new devices, pending plans, and failed rollouts go out once each.
 - **`upstream_down` follows the open state only:** while a benched upstream is probed again (by its health check, which starts within a quarter of a second of the backoff running out, or by a query if the check hasn't started within 3 seconds or was answered with a refusal) it shows as half-open for that one attempt, so a check of the rules that lands then resolves the alert, and it fires again `for_secs` later if the upstream is still down.
-- In a cluster, the primary checks the rules against the whole cluster's data and sends the alerts, so you get one message, not one per node.
+- In a cluster, the primary checks the rules and sends the alerts, so you get one message, not one per node. Most kinds read the whole cluster's data; `upstream_down` reads the primary's own upstreams, and the two kinds for [a group on its backups](#groups-on-their-backups) read every node's.
 - Formats: `webhook` posts JSON (`rule`, `status` = `firing` or `resolved`, `subject`, `summary`, `node`, `time`); `ntfy` posts the text with a title and priority (a token from `token_file` as a Bearer token); `gotify` posts to `<url>/message` with the application token from `token_file`; `slack` posts `{"text": ...}`, with `&`, `<` and `>` in the text escaped as Slack's documentation asks, so Slack shows names as they are written; `telegram` posts `chat_id` and `text` to the Bot API's `sendMessage`, with the bot's token from `bot_token_file`. `webhook` and `slack` send no token, so they don't read a `token_file`.
 - Alerts never affect DNS: a destination that's down is logged (`alert not delivered`) and skipped.
 - **In the UI:** **Alerts** (under System) shows what's firing now and how the last delivery to each destination went, and adds, changes, or removes destinations and rules like other configuration (a dry run first; on a Git-managed cluster it says what to add to Git). **Send test** on a destination sends a test message and shows the result, a wrong password or an unreachable server included. When an email destination's private CA file (`tls_ca`) can't be used, only an administrator is told why (ADR-180). **An agent token** (`config:write:alerts`) that tests a destination is told only that the message wasn't delivered, whatever the kind, and the same goes for the error of a failed delivery in `GET /api/v1/alerts` (the `deliveries` list); an operator and an administrator see why, and the audit record (`alert.test`) keeps the test's for everyone (ADR-255).
@@ -565,6 +567,33 @@ Rules watch:
 - **Which destinations are checked when they send:** every one that names a credential file, unless this node's own config files (or, on a Git-managed primary, the commit in use) define it exactly the same way; those keep any path. So the check also covers an API override of a file's destination, a replica's **Send test**, a primary promoted after a failover (its destinations came from another node), and a primary pinned to a version (its destinations come from an earlier version of its own configuration). One that fails isn't read or sent to: the log names it once per configuration change (`not sent: ...`), and the Alerts page and **Send test** show why. **On a node that follows another,** a destination from the primary's config files whose file is outside the folders isn't sent from this node unless its own files define it the same way, and **after a failover the new primary doesn't send to it** until its file moves into a folder or that node's own files define it the same way. With the Helm chart every pod mounts the same ConfigMap, so that case doesn't arise there. **While the cluster is pinned,** editing a config-file destination whose file is outside the folders stops it being sent until the pin ends: the pinned version still has the old definition. If the check itself can't run, no destination with a credential file is sent until it can; if the config files couldn't be read at start-up, every destination with a credential file is held to the folder rule until a reload reads them.
 - **After upgrading,** a destination made in the UI or the API whose file is somewhere else stops sending until an administrator saves it with a file in one of those folders. Review the destinations made in the UI or the API that have a credential file (**Alerts**, or `GET /api/v1/config/entries?kind=alert_destination`), and look in the audit log for `alert_destination.put` by someone who isn't an administrator.
 - **Prefer `https://` for a destination with a credential file.** On a node whose own resolver is TelltaleDNS, anyone who may add local names or forwarded domains can change where an `http://` destination's host resolves, and a token sent over `http://` would go to that address. `https://`, `smtps://` and STARTTLS check the server's certificate.
+
+### Groups on their backups
+Two kinds follow the Health page's reasons of the same names (`group_on_backup` and `upstream_group_down`) for a group with [backup upstreams](../running.md#backup-upstreams): the first when every regular upstream of a group is benched and a backup answers, the second when nothing in a group answers. The example waits about two minutes for the first and 30 seconds for the second:
+```toml
+[[alerts.destination]]
+name = "lan-ntfy"
+type = "ntfy"
+url = "http://ntfy.lan/my-home-dns"      # a server on your own network
+
+[[alerts.rule]]
+name = "Backup in use"
+when = "group_on_backup"                 # every regular upstream of a group is benched and a backup answers
+for_secs = 120                           # only if it lasts about two minutes
+to = ["phone"]                           # the destination above
+
+[[alerts.rule]]
+name = "Nothing answers"
+when = "upstream_group_down"             # nothing in a group answers
+for_secs = 30
+to = ["lan-ntfy"]
+```
+- **What they mean.** Both read the same decision as the Health page, for every node: "benched" is an open or a half-open circuit breaker, so the moments a benched upstream is probed again don't resolve the alert and start the wait again. For one group on one node they never hold together. When a group on its backup loses its backups too, `group_on_backup` resolves and `upstream_group_down` goes out after its own `for_secs`: send both rules to one destination so the two messages read as one story.
+- **Next to `upstream_down`.** `upstream_down` is unchanged: it fires for every open breaker of the node's own upstreams, so a group on its backup also raises it for the member that is down. To hear once per group, use these kinds instead of it; keep it to learn that a backup, or one member of several, is down.
+- **One alert per node and group.** In a cluster each node's group is its own alert: the subject is `node|group` (`pi|default`), the message starts with the node's name, and the webhook's `node` field is the node that checks the rules, not the one the alert is about, so read `subject`. A rule covers every group (`group_on_backup` only a group that has backups). A node in maintenance, or in a [drill](../running.md#failover-drills), is left out.
+- **When they go out and when they end.** `for_secs` counts from the first check that sees the condition (the checks are `interval_secs` apart), after the circuit breaker has opened, so the time to the message is about `for_secs` plus up to one check plus what the breaker takes. The alert ends when the member's breaker closes, which can be up to 5 minutes after the upstream is back (the probe that closes it follows the breaker's backoff), not at the moment it recovers. An upstream that is down for less than `for_secs` at a time sends nothing.
+- **A message is tried once.** If your internet connection is down, a destination on the internet can't be reached, so for `upstream_group_down` use one on your own network (a local ntfy or Gotify, or a mail server on your LAN).
+- **In a cluster, upgrade every node before adding either rule:** `[alerts]` is shared, and a node on an earlier version doesn't know these two kinds and refuses a shared configuration that has a rule with one: it keeps serving the last version it took and takes no later change. Remove the rule, and let the removal replicate, before a node is rolled back. A rule made in the web UI or the API is skipped, with a warning in the log, by an earlier version; a rule in a node's own file stops it from starting. A write of such a rule in the web UI, the API or the agent tools warns about the nodes on an earlier version; a change made in a file, in Git or in Helm values gets no warning.
 
 ### Telegram
 Messages come from a bot of yours, sent to one chat (a destination each for more):

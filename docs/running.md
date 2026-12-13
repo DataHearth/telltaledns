@@ -504,6 +504,7 @@ No backup gets a name while a regular member's breaker is closed (decided when t
 - **What a backup sees.** Its health checks are the same as any upstream's: `. NS` to the root (a stub zone's SOA), about once a minute while it is idle, and no client name. It learns this node's address from them.
 - **Rules.** Every name must be an upstream, listed once, and not a member of the same group; an upstream with `node_only = true` can be a backup only of a `node_only` group; an upstream with `ecs = "client"` can't be a backup. An upstream may be a backup of several groups and a member of others. Deleting an upstream takes it out of the groups' `backup`; a backup is never promoted to a member.
 - **To another install.** [Exporting settings](#exporting-settings) writes a group with its `backup`, in order, and [importing](#importing-settings) checks it by the rules above.
+- **Being told.** The alert kinds `group_on_backup` (every regular member is benched and a backup answers) and `upstream_group_down` (nothing in the group answers) send a message once per node and group: see [Groups on their backups](running/monitoring.md#groups-on-their-backups).
 - **In a cluster.** Set `backup` only after every node runs a version that has it: a node on an earlier version refuses the shared configuration that carries it, keeps serving its last version, and takes none of the changes made after it (the Cluster page shows it behind), and it refuses its own file with the key at start-up. A write that sets it through the web UI, the API, an agent's plan or an [import of a settings file](#importing-settings) warns about the nodes on an earlier version; a change made in a file, in Git or in Helm values gets no warning.
 - **Going back to an earlier version.** Remove `backup` from every group, and let the change replicate, before a node is rolled back. An earlier version doesn't know the key, so it can't read what still carries it:
   - A group made in the web UI or the API that carries `backup` is skipped, with a warning in the log. If it changed a group of the files, that group is the files' again; if it exists only as a stored entry (for example `default`), it is gone, and a query that no route matches is then refused.
@@ -3727,6 +3728,9 @@ Moved to [Monitoring and alerts](running/monitoring.md#muting-a-kind-of-finding-
 <!-- stubs:begin Alerts -->
 ## Alerts
 Moved to [Monitoring and alerts](running/monitoring.md#alerts).
+
+### Groups on their backups
+Moved to [Monitoring and alerts](running/monitoring.md#groups-on-their-backups).
 
 ### Telegram
 Moved to [Monitoring and alerts](running/monitoring.md#telegram).

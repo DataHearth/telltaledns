@@ -210,28 +210,66 @@ telltale ctl put groups/kids --data '{"lists": ["oisd-small"]}'
 - `block` and `allow` take `--dry-run` to see what would change. Rule IDs come from the domain (`block-tiktok-com`).
 
 ## AI agents and automation
-Give an AI assistant (or any automation) an **agent token** instead of your own account. Create one in **Settings → API tokens → for an AI agent** (**Group** is a menu of your groups with **All groups** first; where the groups can't be read it is a text box), or with `POST /api/v1/tokens` from a signed-in session (the session cookie and `X-CSRF-Token`: a token can't create tokens):
+Give an AI assistant (or any automation) an **API token with chosen permissions** (an *agent token*) instead of your own account. In **Settings → API tokens**, set **Kind** to **chosen permissions (an agent token)**, tick what it may do, and press **Create token** (**Group** is a menu of your groups with **All groups** first; where the groups can't be read it is a text box; **All groups** sends no `group`). Or `POST /api/v1/tokens` from a signed-in session (the session cookie and `X-CSRF-Token`: an API token can't make API tokens):
 ```json
 {"name": "assistant", "kind": "agent", "scopes": ["analytics:read", "config:read"], "group": "kids", "ratePerMinute": 60}
 ```
 
-| Scope | Allows |
-|---|---|
-| `analytics:read` | statistics, top lists, latency, anomalies, explain, cluster status |
-| `querylog:read` | the query log and live tail: who asked for what |
-| `config:read` | lists, groups, devices, upstreams, local names, forwarded domains; and the settings export, with an operator-level role and no group restriction |
-| `config:write:clients`, `config:write:records`, `config:write:forwards`, `config:write:rules`, `config:write:lists`, `config:write:groups`, `config:write:upstreams`, `config:write:ratelimit`, `config:write:anomalies` (`config:write:*` for all) | name and regroup devices; change local names; send domains to other servers; make quick rules; change lists, groups, and upstreams; change the rate limit; mute kinds of device anomaly |
-| `ops:pause`, `ops:cache`, `ops:anomalies`, `ops:maintenance`, `ops:annotate` | pause blocking; flush the cache; acknowledge device anomalies; start and end [node maintenance](../running.md#taking-a-node-down-for-maintenance) (at most 2 hours); leave [notes](monitoring.md#change-markers) on the time charts |
-| `dhcp:push` | push the leases of a DHCP server on another host (`POST /api/v1/dhcp/leases`) and **nothing else**: the token for a DHCP host, one for each host (it is not tied to a source name: trust it as much as the host; operator level, never a default scope, never granted to an OAuth sign-in for MCP, no MCP tool; it needs `X-Telltale-Reason` like every agent change, and `[agents] enabled = false` switches it off; see [OpenWrt](../openwrt.md#pushing-leases-from-another-host)) |
-| `ops:drill` | start and end [failover drills](../running.md#failover-drills) (at most 5 minutes; never a default scope) |
-| `ops:failover_test` | start and end a [failover test](../running.md#testing-the-failover) of an upstream group (at most 5 minutes; admin only; never a default permission) |
-| `cluster:admin` | promote a node to primary |
-| `cluster:upgrade` | ask native nodes to [install a newer version](../running.md#upgrading-from-the-cluster) (admin level, never a default scope, never granted to an OAuth sign-in for MCP: make an agent token for it, as the chart's upgrade hook needs) |
+**The two kinds of API token.**
+- **A role** (**Kind: a role (read, write or admin)**; `scope` is `read`, `write` or `admin`, the default is `read`) acts as a viewer, an operator or an admin, never above its owner's role, and may use whatever that role may use through the API, except what needs a signed-in session (making API tokens, changing users and passwords).
+- **Chosen permissions** (`kind` is `agent`) may use only the routes its permissions name, and four that need no permission: `GET /api/v1/auth/me` (who it is), `GET /api/v1/auth/status` (the sign-in state), `GET /api/v1/plans` (its own plans) and `/mcp` (each of its tools is checked against the permissions). It can never use users, API tokens, passwords, backups, the support package, the audit log, routers, listen interfaces or the outbound proxy. Every change it makes needs a reason and is recorded as `agent:<name>`, and it has a request rate (below). Its role is the lowest one that holds all its permissions, and never above its owner's.
 
-The default is `analytics:read` and `config:read`: read-only, without the query log. A token never gets more than its owner's role allows. `config:read` also lets an agent read the MAC address of any address it asks about, through `identify_device` and explain (the same MAC addresses the device keys in `GET /api/v1/clients` show); a token limited to a group, or with `analytics:read` alone, doesn't get them. The router's lease list (`/api/v1/dhcp/leases`) stays closed to agents.
+**Choosing the permissions.** The Settings page draws its checklist from the server's own list (`GET /api/v1/tokens/scopes`, below), so a permission a newer version adds shows up with no change to the page. The boxes come in three groups: **Read** (only reads), **Change** (changes something), and **Wide effect** (needs the admin role, or is never a default: none is ticked for you). Each box has the server's one-line description and the permission's id. A box above your own role is disabled, not hidden, and says which role it needs; the role list of the other kind does the same for **write** and **admin**. **Create token** stays off until one box is ticked (the API itself reads an empty `scopes` as the default below). An API token that holds a **Wide effect** permission shows that mark in the list of API tokens.
+
+**The list of permissions.** `GET /api/v1/tokens/scopes` answers the same for every signed-in role (a session or an API token with a role) and is refused to an API token with chosen permissions and to a wall display; there is no MCP tool for it. It returns `{"scopes": [...]}` in the server's order, each entry:
+```json
+{"id": "ops:failover_test", "description": "start and end a failover test of an upstream group: for up to five minutes the group asks its backups first (its regular upstreams only when a backup is slow or fails), and the node probes each backup, or runs only those probes (admin only; never a default permission)", "needs": "admin", "default": false, "group": "wide"}
+```
+`id` is what `scopes` takes. `description` is one line of English saying everything the permission shows or does. `needs` is the role its owner needs to give it (`viewer`, `operator` or `admin`): making an API token with a permission above your role is refused with a `403` that names the role. `default` says whether an API token made without `scopes` holds it. `group` is `read`, `change` or `wide`. `config:write:*` is not in the list: it is an input alias for every `config:write:` permission.
+
+| Permission | Needs | Group | Allows |
+|---|---|---|---|
+| `analytics:read` | viewer | read | statistics, top lists, heatmaps and flows (also per device, with the names it asks most, how its queries are spaced and which nodes it asks), latency, service levels and who spent the error budget; health, cluster status, a comparison of the nodes, the staged rollout and the kept versions, each node's version and update state, node information, network interfaces and addresses, probes of the DNS listeners; whether blocking is paused; the cache's busiest names and counters, and what it holds for any named domain on every node; anomalies, new domains, names that look wrongly blocked, what the shadow lists would block, upstream answer checks, explain; what each device looks like, and a device's identity evidence (the names and domains it looked up); drill and failover test results, running and past; change markers |
+| `querylog:read` | viewer | read | the query log and live tail (who asked for what, when, and the answer), analytics over it (vqlog), a device's day timeline, a recent query in each latency bucket, and change simulations that replay logged queries |
+| `config:read` | viewer | read | lists, groups, devices and how they are recognized (addresses, MACs, client IDs), upstreams, local names and zones, forwarded domains, quick rules, alerts and their destinations, the services catalogue, and the settings export (which also needs the operator role and no group restriction) |
+| `config:write:clients` | operator | change | create, rename, regroup, and delete devices |
+| `config:write:records` | operator | change | add, change, and remove local names |
+| `config:write:forwards` | operator | change | add, change, and remove forwarded domains (a domain's names go to other servers) |
+| `config:write:rules` | operator | change | add, change, and remove quick rules: allow or block a domain for some devices, some groups, or everyone |
+| `config:write:upstreams` | operator | change | add, change, and remove upstreams and upstream groups, and check an upstream before saving it |
+| `config:write:lists` | operator | change | add, change, and remove filter lists, and check a list without changing it (Refresh now is not included) |
+| `config:write:alerts` | operator | change | add, change, test, and remove alert destinations and rules |
+| `config:write:groups` | operator | change | add, change, and remove client groups and their schedules |
+| `config:write:ratelimit` | operator | change | change the per-client rate limit, or go back to the config file's |
+| `config:write:anomalies` | operator | change | add and remove mutes of kinds of device anomaly for devices or groups (a muted anomaly stops counting in the badge and alerts) |
+| `config:write:exclusions` | operator | change | change which names and devices are kept out of the query log and analytics |
+| `config:write:simulate` | operator | change | change the change-simulation settings (on/off, bounds, plans simulating by default) |
+| `config:write:reverse_dns` | operator | change | turn device names from reverse DNS on or off, and choose which networks are looked up |
+| `dhcp:push` | operator | wide | push the leases of a DHCP server on another host (POST /api/v1/dhcp/leases), and nothing else; never a default permission |
+| `ops:pause` | operator | change | pause blocking for everyone or for one group (at most 60 minutes), and resume it |
+| `ops:cache` | operator | change | flush the cache: one name, a subtree, or everything |
+| `ops:anomalies` | operator | change | acknowledge device anomalies (and take it back) |
+| `ops:maintenance` | operator | change | start and end node maintenance (at most two hours): the node reports not ready, so balancers stop sending it queries, and keeps answering what still arrives; its alerts and health conditions are left out and it does not stand in elections; a primary under automatic failover hands its role over first (by default; configuration changes pause for about 30 seconds) |
+| `ops:annotate` | operator | change | leave notes on the time charts (change markers) |
+| `ops:drill` | operator | wide | start and end failover drills: a node stops answering all devices, the chosen devices or a group for up to five minutes, and counts as in maintenance (not ready, alerts muted); never a default permission |
+| `ops:failover_test` | admin | wide | start and end a failover test of an upstream group: for up to five minutes the group asks its backups first (its regular upstreams only when a backup is slow or fails), and the node probes each backup, or runs only those probes (admin only; never a default permission) |
+| `cluster:admin` | admin | wide | promote a node to primary; remove a node from the cluster; change the staged-rollout settings; promote or abort a rollout; pin and unpin the cluster |
+| `cluster:upgrade` | admin | wide | ask native nodes to install a newer TelltaleDNS release or edge build (their update service verifies and installs it, then restarts them) |
+
+The **Allows** text of each row is the server's own (`description` in `GET /api/v1/tokens/scopes`), word for word; a test compares them. More on a few of them: [node maintenance](../running.md#taking-a-node-down-for-maintenance) (`ops:maintenance`), [notes on the time charts](monitoring.md#change-markers) (`ops:annotate`), [failover drills](../running.md#failover-drills) (`ops:drill`), the [failover test](../running.md#testing-the-failover) (`ops:failover_test`) and [installing a newer version](../running.md#upgrading-from-the-cluster) (`cluster:upgrade`).
+
+`dhcp:push` is the API token for a DHCP host, one for each host: it is not tied to a source name (trust it as much as the host), it is never a default permission and never given to an OAuth sign-in for MCP, it has no MCP tool, it needs `X-Telltale-Reason` like every change by an agent token, and `[agents] enabled = false` switches it off (see [OpenWrt](../openwrt.md#pushing-leases-from-another-host)). `cluster:upgrade` is never a default permission and never given to an OAuth sign-in for MCP: make an API token with chosen permissions for it, as the chart's upgrade hook needs.
+
+The default is `analytics:read` and `config:read`: read-only, without the query log. An API token never gets more than its owner's role allows. `config:read` also lets an agent read the MAC address of any address it asks about, through `identify_device` and explain (the same MAC addresses the device keys in `GET /api/v1/clients` show); an API token limited to a group, or with `analytics:read` alone, doesn't get them. The router's lease list (`/api/v1/dhcp/leases`) stays closed to agents.
+
+**Example: an API token that may only run the failover test.** Making it needs the admin role, because `ops:failover_test` does. Add `analytics:read` so it can read the result:
+```json
+{"name": "failover-check", "kind": "agent", "scopes": ["ops:failover_test", "analytics:read"]}
+```
+With that API token in `TELLTALE_TOKEN`, `telltale ctl failover-test start default --secs 60 --reason "do the backups answer?"`, `telltale ctl failover-test status`, and `telltale ctl failover-test stop` all work (`stop` says why in the reason header: `telltale ctl failover-test stop`, or what `--reason` gives). It can read what the `analytics:read` row of the table lists and run the test; the query log, the device list, the settings and every other change are refused.
 
 **What an agent can't do:**
-- Anything not listed above is refused. That covers users, tokens, passwords, backups, and the audit log.
+- Anything not listed above is refused. That covers users, API tokens, passwords, backups, and the audit log; the list of permissions (`GET /api/v1/tokens/scopes`) is for the people who make API tokens, so it is refused too.
 - With `group`, it sees and changes only that group's devices and queries, and other views are refused.
 - An agent limited to a group, or without `querylog:read`, doesn't get what it couldn't read otherwise:
   - Deleting a copy stored in the UI that isn't in effect (a device of the config files has its name, or the devices made in the UI don't apply) answers that copy by its name only; the audit log keeps it whole.

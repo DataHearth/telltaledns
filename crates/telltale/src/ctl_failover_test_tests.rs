@@ -36,7 +36,7 @@ fn start_args(args: &[&str]) -> StartArgs {
 
 /// REQ: UPS-014 (ADR-277) — the flags: the group is a positional argument, `--secs` takes `15s` to
 /// `5m` or seconds (`--for` too), `--node` repeats, `--no-probes` and `--probes-only` can't be given
-/// together, and `stop` and `status` take nodes only.
+/// together, `stop` takes nodes and a reason, and `status` takes nodes only.
 #[test]
 fn ups_014_ctl_failover_test_parses_its_flags() {
     let a = start_args(&[
@@ -73,6 +73,15 @@ fn ups_014_ctl_failover_test_parses_its_flags() {
         panic!("a stop");
     };
     assert_eq!(a.nodes, ["pi"]);
+    assert_eq!(a.reason, None);
+    let FailoverTestCmd::Stop(a) = parse(&["stop", "--reason", "done"]).unwrap() else {
+        panic!("a stop");
+    };
+    assert_eq!(a.reason.as_deref(), Some("done"));
+    assert!(
+        parse(&["status", "--reason", "why"]).is_err(),
+        "a read gives no reason"
+    );
     let FailoverTestCmd::Status(a) = parse(&["status"]).unwrap() else {
         panic!("a status");
     };
@@ -92,6 +101,9 @@ struct Fake {
     calls: Mutex<Vec<String>>,
     bodies: Mutex<Vec<Value>>,
     reasons: Mutex<Vec<String>>,
+    /// The reason header of each end (`DELETE`) and each read (`GET`), in order; `None` when none came.
+    end_reasons: Mutex<Vec<Option<String>>>,
+    read_reasons: Mutex<Vec<Option<String>>>,
     /// Nodes whose dry run shows a failing check and whose start is refused (409).
     refuse: Vec<String>,
     /// Nodes that can't be reached over the cluster channel (503).
@@ -183,8 +195,15 @@ async fn serve(f: Arc<Fake>) -> String {
                     "detail": if refused { "a regular upstream is not up" } else { "No failover test runs on this node." }}]}),
         )
     };
-    let end = move |State(f): State<Arc<Fake>>, P(id): P<String>| async move {
+    let reason_of = |headers: &http::HeaderMap| {
+        headers
+            .get("x-telltale-reason")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let end = move |State(f): State<Arc<Fake>>, P(id): P<String>, headers: http::HeaderMap| async move {
         f.calls.lock().unwrap().push(format!("DELETE {id}"));
+        f.end_reasons.lock().unwrap().push(reason_of(&headers));
         if f.idle.contains(&id) {
             return problem(
                 http::StatusCode::NOT_FOUND,
@@ -200,8 +219,9 @@ async fn serve(f: Arc<Fake>) -> String {
                 "summary": format!("Group `default` on {id}: the failover test ran for 4 s (it was ended early).")}),
         )
     };
-    let status = move |State(f): State<Arc<Fake>>, P(id): P<String>| async move {
+    let status = move |State(f): State<Arc<Fake>>, P(id): P<String>, headers: http::HeaderMap| async move {
         f.calls.lock().unwrap().push(format!("GET {id}"));
+        f.read_reasons.lock().unwrap().push(reason_of(&headers));
         let active = (id == "busy").then(|| {
             json!({"statusLine": "Failover test on busy: default, 41 s left.",
                 "probesPlanned": 3, "verdict": "passed",
@@ -516,6 +536,44 @@ async fn ups_014_ctl_failover_test_stop_and_status() {
     // No node named: `local`.
     let (_, _) = ft(&f, &base, parse(&["status"]).unwrap(), false).await;
     assert_eq!(f.calls().last().map(String::as_str), Some("GET local"));
+}
+
+/// REQ: UPS-014, AGT-003 (ADR-277) — `stop` says why in the reason header, as `start` does (an
+/// API token for agent tools is refused with 400 on a change that gives none): the default is the
+/// command itself, `--reason` replaces it, every node gets it; a read (`status`) sends none.
+#[tokio::test]
+async fn ups_014_ctl_failover_test_stop_says_why_in_the_reason_header() {
+    let f = Arc::new(Fake::default());
+    let base = serve(Arc::clone(&f)).await;
+    let (r, _) = ft(
+        &f,
+        &base,
+        parse(&["stop", "--node", "a", "--node", "b"]).unwrap(),
+        false,
+    )
+    .await;
+    assert_eq!(r, Ok(String::new()));
+    let said = Some("telltale ctl failover-test stop".to_owned());
+    assert_eq!(*f.end_reasons.lock().unwrap(), [said.clone(), said.clone()]);
+
+    f.end_reasons.lock().unwrap().clear();
+    let (r, _) = ft(
+        &f,
+        &base,
+        parse(&["stop", "--reason", "done testing", "--node", "c"]).unwrap(),
+        false,
+    )
+    .await;
+    assert_eq!(r, Ok(String::new()));
+    assert_eq!(
+        *f.end_reasons.lock().unwrap(),
+        [Some("done testing".to_owned())]
+    );
+
+    // A read needs no reason, and sends none.
+    let (r, _) = ft(&f, &base, parse(&["status", "--node", "a"]).unwrap(), false).await;
+    assert_eq!(r, Ok(String::new()));
+    assert_eq!(*f.read_reasons.lock().unwrap(), [None]);
 }
 
 /// REQ: UPS-014 (ADR-277) — what a node says can't drive the terminal: a control character in its

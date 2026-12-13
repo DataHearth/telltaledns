@@ -166,6 +166,8 @@ export const api = {
   totpEnable: (code: string) => post<S['RecoveryCodes']>('/auth/totp/enable', { code }),
   totpDisable: (password: string) => post<void>('/auth/totp/disable', { password }),
   tokens: () => get<S['Listed_TokenInfo']>('/tokens'),
+  // REQ: AGT-004, API-003 (ADR-279) — every permission an API token with chosen permissions can hold.
+  tokenScopes: () => get<S['TokenScopes']>('/tokens/scopes'),
   // REQ: OBS-035 (T14.13) — wall displays.
   displays: () => get<S['Listed_DisplayInfo']>('/displays'),
   createDisplay: (b: S['CreateDisplay']) => post<S['NewDisplay']>('/displays', b),

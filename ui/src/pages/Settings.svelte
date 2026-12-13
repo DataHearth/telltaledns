@@ -276,20 +276,10 @@
   let tokenName = $state('');
   let tokenScope = $state<S['Scope']>('read');
   let tokenDays = $state('');
-  // REQ: AGT-004 — agent tokens: scopes instead of a role, optional group, rate limit.
+  // REQ: AGT-004, API-003 (ADR-279) — an API token with chosen permissions (kind `agent`): the permissions
+  // come from the server's own list, never a copy here; a group is optional.
   let tokenKind = $state<'user' | 'agent'>('user');
-  const agentScopes: [string, string][] = [
-    ['analytics:read', t('Statistics, top lists, anomalies, explain')],
-    ['querylog:read', t('The query log (who asked for what)')],
-    ['config:read', t('Lists, groups, devices, names, upstreams')],
-    ['config:write:clients', t('Name and regroup devices')],
-    ['config:write:records', t('Change names on my network')],
-    ['config:write:forwards', t('Send domains to other servers')],
-    ['cluster:admin', t('Promote a node; staged rollouts and pins')],
-    ['cluster:upgrade', t('Install newer TelltaleDNS versions on nodes')],
-    ['dhcp:push', t('Push DHCP leases from a DHCP server on another host (nothing else)')],
-  ];
-  let tokenScopes = $state<string[]>(['analytics:read', 'config:read']);
+  let tokenScopes = $state<string[]>([]);
   let tokenGroup = $state('');
   // REQ: API-003 — the group of an agent token is chosen from the groups of this server (the first time the kind
   // is agent); where they cannot be read it stays a text box.
@@ -304,6 +294,35 @@
       })
       .catch(() => {});
   });
+  // The list of permissions: read the first time the form for chosen permissions is open, or a list
+  // holds one (to mark the wide ones). It ticks what the server makes the default, among what
+  // this role may give. Where it can't be read the form says so and keeps Create off for that kind; a
+  // role API token needs no list. Switching kind asks again after a failure.
+  let catalogue = $state<S['TokenScope'][] | null>(null);
+  let catalogueError = $state<unknown>(null);
+  let catalogueAsked = false;
+  /** What the form ticks when it starts, and again after an API token is made: what the server defaults to, among what this role may give. */
+  const defaultTicks = (c: S['TokenScope'][]) => c.filter((x) => x.default && can(x.needs)).map((x) => x.id);
+  $effect(() => {
+    if (tab !== 'tokens' || catalogue || catalogueAsked) return;
+    if (tokenKind !== 'agent' && !tokens.some((x) => x.kind === 'agent')) return;
+    catalogueAsked = true;
+    api
+      .tokenScopes()
+      .then((c) => {
+        catalogue = c.scopes;
+        catalogueError = null;
+        tokenScopes = defaultTicks(c.scopes);
+      })
+      .catch((err) => {
+        catalogueError = err;
+        catalogueAsked = false;
+      });
+  });
+  const scopeGroups = ['read', 'change', 'wide'] as const;
+  const wideScopes = $derived(new Set((catalogue ?? []).filter((x) => x.group === 'wide').map((x) => x.id)));
+  /** A role's name in a marker: what a box or an option needs from the person making the API token. */
+  const needsRole = (role: S['Role']) => t('needs the {role} role', { role: words[role] });
   let newToken = $state('');
   let tokenError = $state<unknown>(null);
   async function loadTokens() {
@@ -335,7 +354,10 @@
         );
         newToken = made.token;
         copied.token.reset();
+        // The form starts again (REQ: API-011): the name is cleared, the permissions go back to the defaults and the group to All groups; the kind stays.
         tokenName = '';
+        tokenScopes = defaultTicks(catalogue ?? []);
+        tokenGroup = '';
         await loadTokens();
       } catch (err) {
         tokenError = err;
@@ -702,15 +724,16 @@
       </p>
       <form class="row" onsubmit={createToken}>
         <input aria-label={t('Token name')} required placeholder={t('name, e.g. grafana')} bind:value={tokenName} />
-        <select aria-label={t('Kind')} bind:value={tokenKind}>
-          <option value="user">{t('for my scripts')}</option>
-          <option value="agent">{t('for an AI agent')}</option>
+        <select aria-label={t('Kind')} bind:value={tokenKind} onchange={() => (catalogueError = null)}>
+          <option value="user">{t('a role (read, write or admin)')}</option>
+          <option value="agent">{t('chosen permissions (an agent token)')}</option>
         </select>
         {#if tokenKind === 'user'}
+          <!-- REQ: API-003 (ADR-279) — what the maker's role can't give is disabled, not hidden, and says why. -->
           <select aria-label={t('Scope')} bind:value={tokenScope}>
             <option value="read">{t('read (viewer)')}</option>
-            <option value="write">{t('write (operator)')}</option>
-            <option value="admin">{t('admin')}</option>
+            <option value="write" disabled={!can('operator')}>{t('write (operator)')}{can('operator') ? '' : ` · ${needsRole('operator')}`}</option>
+            <option value="admin" disabled={!can('admin')}>{t('admin')}{can('admin') ? '' : ` · ${needsRole('admin')}`}</option>
           </select>
         {/if}
         <select aria-label={t('Expires')} bind:value={tokenDays}>
@@ -721,14 +744,36 @@
           <option value="365">{t('1 year')}</option>
         </select>
         <HelpButton id="token-scope" />
-        <button class="primary" type="submit" disabled={busy.token.on}>{busy.token.on ? t('Creating…') : t('Create token')}</button>
+        <button class="primary" type="submit" disabled={busy.token.on || (tokenKind === 'agent' && (!catalogue || tokenScopes.length === 0))}>{busy.token.on ? t('Creating…') : t('Create token')}</button>
       </form>
       {#if tokenKind === 'agent'}
         <fieldset class="agent-scopes">
-          <legend>{t('What the agent may do')}<HelpButton id="agent-tokens" /></legend>
-          {#each agentScopes as [id, label] (id)}
-            <label><input type="checkbox" value={id} bind:group={tokenScopes} /> {label} <code class="small" translate="no">{id}</code></label>
-          {/each}
+          <legend>{t('What this API token may do')}<HelpButton id="agent-tokens" /></legend>
+          {#if catalogueError}
+            <ErrorNote error={catalogueError} />
+          {:else if !catalogue}
+            <p class="muted small">{t('Loading…')}</p>
+          {:else}
+            <!-- REQ: AGT-004, API-003 (ADR-279) — the server's list, in its order, in its three groups. -->
+            {#each scopeGroups as g (g)}
+              {@const items = catalogue.filter((x) => x.group === g)}
+              {#if items.length}
+                <div class="scope-group" data-group={g}>
+                  <h4>{#if g === 'read'}{t('Read')}{:else if g === 'change'}{t('Change')}{:else}{t('Wide effect')}{/if}</h4>
+                  {#if g === 'wide'}<p class="muted small">{t('These can change how a whole node or cluster behaves; none is ticked for you.')}</p>{/if}
+                  {#each items as x (x.id)}
+                    <label class:locked={!can(x.needs)}>
+                      <input type="checkbox" value={x.id} bind:group={tokenScopes} disabled={!can(x.needs)} />
+                      {x.description} <code class="small" translate="no">{x.id}</code>
+                      {#if !can(x.needs)}<span class="badge">{needsRole(x.needs)}</span>{/if}
+                    </label>
+                  {/each}
+                </div>
+              {/if}
+            {/each}
+            {#if tokenScopes.length === 0}<p class="muted small">{t('Tick at least one permission.')}</p>{/if}
+            <p class="muted small">{t('Chosen permissions never open users, API tokens, passwords, backups or the audit log.')}</p>
+          {/if}
           <label>{t('Only this group\'s devices and queries (optional):')}
             {#if groupNames}
               <select aria-label={t('Group')} bind:value={tokenGroup}>
@@ -769,6 +814,7 @@
                   <td>
                     {#if tok.kind === 'agent'}
                       <span class="badge">{words.agent}</span>
+                      {#if (tok.scopes ?? []).some((id) => wideScopes.has(id))}<span class="badge warn">{t('Wide effect')}</span>{/if}
                       <div class="muted small"><span translate="no">{(tok.scopes ?? []).join(', ')}</span>{tok.group ? ` ${t('· group {group}', { group: tok.group })}` : ''}</div>
                     {:else}
                       <span class="badge" translate="no">{tok.scope}</span>
@@ -1312,6 +1358,23 @@
     border: 1px solid var(--border, #ddd);
     border-radius: 8px;
     padding: 0.75rem 1rem;
+  }
+  .scope-group {
+    display: grid;
+    gap: 0.35rem;
+  }
+  .scope-group h4 {
+    margin: 0.4rem 0 0;
+    font-size: 0.9rem;
+  }
+  .scope-group p {
+    margin: 0;
+  }
+  .scope-group label.locked {
+    opacity: 0.7;
+  }
+  .scope-group label {
+    overflow-wrap: anywhere;
   }
   .stack-card {
     display: grid;

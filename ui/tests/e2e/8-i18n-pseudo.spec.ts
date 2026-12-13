@@ -2057,12 +2057,26 @@ test('api_012 pseudo locale leaves no literal text: settings, API tokens of both
     return r.fulfill({ json: { items } });
   });
   await page.route('**/api/v1/tokens/*', (r) => r.fulfill({ status: 204 }));
+  // REQ: AGT-004, API-003 (ADR-279) — the list of permissions the form draws its checklist from: the server's own data, English.
+  await page.route('**/api/v1/tokens/scopes', (r) =>
+    r.fulfill({
+      json: {
+        scopes: [
+          { id: 'analytics:read', description: 'statistics and top lists, with the names a device asks most', needs: 'viewer', default: true, group: 'read' },
+          { id: 'config:read', description: 'lists, groups, devices and upstreams', needs: 'viewer', default: true, group: 'read' },
+          { id: 'config:write:records', description: 'add, change, and remove local names', needs: 'operator', default: false, group: 'change' },
+          { id: 'ops:failover_test', description: 'start and end a failover test of an upstream group', needs: 'admin', default: false, group: 'wide' },
+        ],
+      },
+    }),
+  );
   await signIn(page);
   await open(page, '/settings?tab=tokens', 'table');
   expect(await leftovers(page), 'tokens of every kind, the form for my scripts').toEqual([]);
   const form = page.locator('form.row').first();
   await form.locator('select').first().selectOption('agent');
   await expect(page.locator('fieldset.agent-scopes')).toBeVisible();
+  await expect(page.locator('fieldset.agent-scopes input[type="checkbox"]').first()).toBeVisible();
   expect(await leftovers(page), 'the form for an AI agent and its scopes').toEqual([]);
   await form.locator('input').first().fill('dashboards');
   await form.locator('button.primary').click();

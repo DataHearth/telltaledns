@@ -80,6 +80,9 @@ fn write(group: &str, secs: u32, dry_run: bool) -> FailoverTestWrite {
         reason: "do the backups answer?".into(),
         by: "olga".into(),
         dry_run,
+        // The part-1 tests send nothing to an upstream; the probe tests turn the probes on.
+        probes: false,
+        probes_only: false,
     }
 }
 
@@ -639,7 +642,9 @@ fn ups_014_the_texts_say_what_the_test_does() {
             "pi",
             "default",
             &["cloudflare".into()],
-            &["quad9".into()]
+            &["quad9".into()],
+            0,
+            false
         ),
         "For 60 seconds the group `default` on pi asks its backup (cloudflare) first, and its regular upstream (quad9) only when the backup is slow or fails. The names this node looks up through `default` go to cloudflare meanwhile, and the answers it gives are cached as usual. Nothing is saved to the configuration. The test ends by itself, or when you end it."
     );
@@ -649,6 +654,8 @@ fn ups_014_the_texts_say_what_the_test_does() {
         "g",
         &["a".into(), "b".into()],
         &["m1".into(), "m2".into(), "m3".into()],
+        0,
+        false,
     );
     assert!(
         many.contains("asks its backups (a and b) first, in that order"),
@@ -659,11 +666,11 @@ fn ups_014_the_texts_say_what_the_test_does() {
         "{many}"
     );
     assert_eq!(
-        started_text("pi", "default", 60),
+        started_text("pi", "default", 60, false),
         "failover test of group default on pi for 60 s"
     );
     assert_eq!(
-        ended_text("pi", "default", 42, Why::ConfigChanged),
+        ended_text("pi", "default", 42, Why::ConfigChanged, false),
         "failover test of group default on pi ended after 42 s: the upstream settings changed"
     );
     assert_eq!(list_text(&[]), "");

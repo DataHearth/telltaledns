@@ -1,7 +1,8 @@
 // REQ: UPS-014 (ADR-277) — the failover test through the real routes, sign-in, backend and
 // controller, with `local_access_tests`' harness: who may start and end it, what each refusal
 // says, the audit entries of a start, an end, and a test nobody ended. The upstreams are TEST-NET-1
-// addresses (RFC 5737): nothing is sent to them.
+// addresses (RFC 5737): nothing is sent to them, so the bodies turn the probes off; the tests of the
+// probes' audit fields use a backup on a local socket that answers.
 
 use std::time::{Duration, Instant};
 
@@ -15,14 +16,23 @@ use super::*;
 const URI: &str = "/api/v1/nodes/local/failover-test";
 
 fn upstream(id: u16, name: &str) -> Arc<Upstream> {
-    let ep = Endpoint::parse("udp://192.0.2.1:53").unwrap();
+    upstream_at(id, name, "192.0.2.1:53")
+}
+
+fn upstream_at(id: u16, name: &str, addr: &str) -> Arc<Upstream> {
+    let ep = Endpoint::parse(&format!("udp://{addr}")).unwrap();
     Arc::new(Upstream::new(id, name, ep, Duration::from_millis(400), 1).unwrap())
 }
 
 /// A node whose router has `default` (member `quad9`, backup `cloudflare`) and `plain` (one member).
 fn node() -> (Node, Arc<Group>, Arc<Upstream>, Arc<Upstream>) {
+    node_with_backup("192.0.2.1:53")
+}
+
+/// [`node`] with the backup `cloudflare` at `backup`.
+fn node_with_backup(backup: &str) -> (Node, Arc<Group>, Arc<Upstream>, Arc<Upstream>) {
     let n = Node::new(telltale_config::Config::default());
-    let (quad9, cloudflare) = (upstream(1, "quad9"), upstream(2, "cloudflare"));
+    let (quad9, cloudflare) = (upstream(1, "quad9"), upstream_at(2, "cloudflare", backup));
     let group = Arc::new(
         Group::new("default", vec![Arc::clone(&quad9)], Strategy::Failover)
             .with_backups(vec![Arc::clone(&cloudflare)]),
@@ -40,7 +50,34 @@ fn node() -> (Node, Arc<Group>, Arc<Upstream>, Arc<Upstream>) {
 }
 
 fn body(secs: u32) -> Value {
-    json!({"group": "default", "forSecs": secs, "reason": "do the backups answer?"})
+    json!({"group": "default", "forSecs": secs, "reason": "do the backups answer?", "probes": false})
+}
+
+/// A local socket that answers every query NOERROR, and how many it was asked.
+async fn answering_backup() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use telltale_proto::{ResponseBuilder, parse_query, rcode};
+    let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap().to_string();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = Arc::clone(&asked);
+    tokio::spawn(async move {
+        let mut buf = [0_u8; 1500];
+        while let Ok((len, peer)) = sock.recv_from(&mut buf).await {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let Ok(q) = parse_query(&buf[..len]) else {
+                continue;
+            };
+            let mut out = [0_u8; 512];
+            let Ok(mut b) = ResponseBuilder::new(&q, &mut out, rcode::NOERROR) else {
+                continue;
+            };
+            let _ = b.answer_a(300, std::net::Ipv4Addr::new(192, 0, 2, 7));
+            if let Ok(l) = b.finish(None) {
+                let _ = sock.send_to(&out[..l], peer).await;
+            }
+        }
+    });
+    (addr, asked)
 }
 
 /// The audit entries whose action starts with `failover_test.`, newest first, `detail` as JSON.
@@ -147,6 +184,7 @@ async fn ups_014_the_failover_test_runs_over_http_from_start_to_end() {
         "{start}"
     );
     assert_eq!(start["detail"]["probes"], false, "{start}");
+    assert_eq!(start["detail"]["probesOnly"], false, "{start}");
     assert!(start["actor"].as_str().unwrap().contains("root"), "{start}");
 
     // The admin ends it.
@@ -169,6 +207,8 @@ async fn ups_014_the_failover_test_runs_over_http_from_start_to_end() {
         (Some(id.as_str()), Some("ended_early")),
         "{end}"
     );
+    assert_eq!(end["detail"]["verdict"], "no_probes", "{end}");
+    assert_eq!(end["detail"]["probesOnly"], false, "{end}");
     assert!(end["actor"].as_str().unwrap().contains("root"), "{end}");
     let (s, v) = n.send("DELETE", URI, &n.admin, None).await;
     assert_eq!((s, code(&v)), (StatusCode::NOT_FOUND, "not_found"), "{v}");
@@ -291,7 +331,7 @@ async fn ups_014_requests_are_checked_over_http() {
     for (what, b) in [
         (
             "a field the request doesn't have",
-            json!({"group": "default", "probes": true}),
+            json!({"group": "default", "raiseAlerts": true}),
         ),
         ("no group", json!({"forSecs": 30})),
         (
@@ -338,7 +378,7 @@ async fn ups_014_requests_are_checked_over_http() {
             "POST",
             &format!("{URI}?simulate=true"),
             &n.admin,
-            Some(json!({"group": "default"})),
+            Some(json!({"group": "default", "probes": false})),
         )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
@@ -452,6 +492,7 @@ async fn ups_014_a_test_nobody_ended_is_recorded_by_the_system() {
     assert_eq!(end["actor"], "failover test", "{end}");
     assert_eq!(end["actorKind"], "system", "{end}");
     assert_eq!(end["detail"]["endedBy"], "expired", "{end}");
+    assert_eq!(end["detail"]["verdict"], "no_probes", "{end}");
     assert_eq!(end["detail"]["ranSecs"], 15, "{end}");
     assert_eq!(end["detail"]["id"], id.as_str(), "{end}");
 
@@ -478,6 +519,7 @@ async fn ups_014_a_test_nobody_ended_is_recorded_by_the_system() {
         .unwrap_or_else(|| panic!("no end entry: {entries:?}"));
     assert_eq!(end["actor"], "failover test", "{end}");
     assert_eq!(end["detail"]["endedBy"], "config_changed", "{end}");
+    assert_eq!(end["detail"]["verdict"], "no_probes", "{end}");
     let (s, v) = n.send("GET", URI, &n.viewer, None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["recent"][0]["endedBy"], "config_changed", "{v}");
@@ -497,4 +539,197 @@ async fn ups_014_the_failover_test_markers_are_known_kinds() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// REQ: UPS-014 (ADR-277) — the request about the probes is checked: `probesOnly` with `probes`
+/// false contradicts itself (422 `failover_test_request`, nothing started, nothing recorded); a dry
+/// run says what would be sent (the probes are on unless turned off, `probesOnly` is a run of
+/// probes only whose preview says that no household name moves and whose only check is that
+/// nothing else runs) and starts nothing.
+#[tokio::test]
+async fn ups_014_the_probe_fields_are_checked_and_a_dry_run_says_what_would_be_sent() {
+    let (n, group, _, _) = node();
+    let (s, v) = n
+        .send(
+            "POST",
+            URI,
+            &n.admin,
+            Some(json!({"group": "default", "probesOnly": true, "probes": false})),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&v)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "failover_test_request"),
+        "{v}"
+    );
+    assert!(v["detail"].as_str().unwrap().contains("probesOnly"), "{v}");
+
+    let dry = format!("{URI}?dryRun=true");
+    let (s, v) = n
+        .send("POST", &dry, &n.admin, Some(json!({"group": "default"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        (
+            v["probes"].as_bool(),
+            v["probesOnly"].as_bool(),
+            v["probesPlanned"].as_u64()
+        ),
+        (Some(true), Some(false), Some(3)),
+        "{v}"
+    );
+    assert!(
+        v["preview"]
+            .as_str()
+            .unwrap()
+            .contains("3 lookups of made-up names under example.com"),
+        "{v}"
+    );
+    let (s, v) = n
+        .send(
+            "POST",
+            &dry,
+            &n.admin,
+            Some(json!({"group": "default", "probes": false})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["probes"].as_bool(), v["probesPlanned"].as_u64()),
+        (Some(false), Some(0)),
+        "{v}"
+    );
+    let (s, v) = n
+        .send(
+            "POST",
+            &dry,
+            &n.admin,
+            Some(json!({"group": "default", "probesOnly": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["probes"].as_bool(), v["probesOnly"].as_bool()),
+        (Some(true), Some(true)),
+        "{v}"
+    );
+    assert!(
+        v["preview"]
+            .as_str()
+            .unwrap()
+            .contains("No household name moves"),
+        "{v}"
+    );
+    let checks: Vec<_> = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["code"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(checks, ["no_test"], "{v}");
+    assert!(group.failover_test_left(Instant::now()).is_none());
+    assert!(
+        audit(&n).await.is_empty(),
+        "no refusal and no dry run is recorded"
+    );
+}
+
+/// REQ: UPS-014 (ADR-277) — the audit entry of a start says whether probes run (`probes`) and
+/// whether only they do (`probesOnly`), and every end entry has the `verdict`, whoever ended it
+/// (`passed` here, once a probe has come back from the backup that answers); a run of probes only is
+/// audited as a start and an end too.
+#[tokio::test]
+async fn ups_014_the_audit_entries_carry_the_probes_and_the_verdict() {
+    let (addr, asked) = answering_backup().await;
+    let (n, group, _, _) = node_with_backup(&addr);
+    let (s, v) = n
+        .send(
+            "POST",
+            URI,
+            &n.admin,
+            Some(json!({"group": "default", "forSecs": 15, "reason": "do the backups answer?"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        (v["probes"].as_bool(), v["probesOnly"].as_bool()),
+        (Some(true), Some(false))
+    );
+    let id = v["id"].as_str().unwrap().to_owned();
+    let end_at = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, state) = n.send("GET", URI, &n.viewer, None).await;
+        if state["active"]["probeResults"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        {
+            let first = &state["active"]["probeResults"][0];
+            assert_eq!(state["active"]["verdict"], "passed", "{state}");
+            assert_eq!(first["backup"], "cloudflare", "{state}");
+            assert_eq!(first["result"], "ok", "{state}");
+            break;
+        }
+        assert!(Instant::now() < end_at, "no probe came back: {state}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        group.failover_test_left(Instant::now()).is_some(),
+        "a test with probes also moves the order"
+    );
+    let (s, v) = n.send("DELETE", URI, &n.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["verdict"].as_str(), v["probesOnly"].as_bool()),
+        (Some("passed"), Some(false)),
+        "{v}"
+    );
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    let entries = audit(&n).await;
+    let start = entries
+        .iter()
+        .find(|e| e["action"] == "failover_test.start")
+        .unwrap();
+    assert_eq!(start["detail"]["id"], id.as_str(), "{start}");
+    assert_eq!(start["detail"]["probes"], true, "{start}");
+    assert_eq!(start["detail"]["probesOnly"], false, "{start}");
+    let end = entries
+        .iter()
+        .find(|e| e["action"] == "failover_test.end")
+        .unwrap();
+    assert_eq!(end["detail"]["verdict"], "passed", "{end}");
+    assert_eq!(end["detail"]["probesOnly"], false, "{end}");
+
+    // A run of probes only: it moves nothing in the group, and is audited as a start and an end.
+    let (s, v) = n
+        .send(
+            "POST",
+            URI,
+            &n.admin,
+            Some(json!({"group": "default", "forSecs": 15, "probesOnly": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        (v["probes"].as_bool(), v["probesOnly"].as_bool()),
+        (Some(true), Some(true)),
+        "{v}"
+    );
+    assert!(
+        group.failover_test_left(Instant::now()).is_none(),
+        "no deadline is stored"
+    );
+    let (s, v) = n.send("DELETE", URI, &n.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        (v["probesOnly"].as_bool(), v["endedBy"].as_str()),
+        (Some(true), Some("ended_early")),
+        "{v}"
+    );
+    let entries = audit(&n).await;
+    let of = |what: &str| -> Vec<_> { entries.iter().filter(|e| e["action"] == what).collect() };
+    let (starts, ends) = (of("failover_test.start"), of("failover_test.end"));
+    assert_eq!((starts.len(), ends.len()), (2, 2), "{entries:?}");
+    assert_eq!(starts[0]["detail"]["probesOnly"], true, "{:?}", starts[0]);
+    assert_eq!(ends[0]["detail"]["probesOnly"], true, "{:?}", ends[0]);
+    assert!(["passed", "no_probes"].contains(&ends[0]["detail"]["verdict"].as_str().unwrap()));
 }

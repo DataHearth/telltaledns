@@ -85,8 +85,13 @@ pub(crate) struct DryRun {
 /// has an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while
 /// one runs on the node; 422 `failover_test_request` for an unknown group, a group without
 /// backup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the
-/// preview without starting anything. Not a configuration change. Needs the admin role;
-/// audit-logged as `failover_test.start`.
+/// preview without starting anything or asking anyone. Unless `probes` is false, the node also
+/// asks each backup directly for lookups of made-up names under `example.com` (at most 3 per
+/// backup and 6 in all, the first at the start and the rest spread over the time) and judges the
+/// answers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.
+/// `probesOnly` runs only those lookups: no group changes its order and no household name
+/// moves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a
+/// configuration change. Needs the admin role; audit-logged as `failover_test.start`.
 #[utoipa::path(post, path = "/api/v1/nodes/{id}/failover-test", tag = "system", operation_id = "failover_test_start",
     params(("id" = String, Path, description = "`local`, or a node's ID, site, or pod name."), DryRun),
     request_body = FailoverTestRequest,
@@ -129,6 +134,10 @@ async fn start(
         Ok(v) => v,
         Err(problem) => return problem.into_response(),
     };
+    let (probes, probes_only) = match check_probes(req.probes, req.probes_only) {
+        Ok(v) => v,
+        Err(problem) => return problem.into_response(),
+    };
     let actor = auth.actor(&who, remote(&auth, &ext, &headers), reason(&headers));
     let write = FailoverTestWrite {
         group,
@@ -136,28 +145,86 @@ async fn start(
         reason: reason_text.clone(),
         by: actor.name.clone(),
         dry_run: params.dry_run,
+        probes,
+        probes_only,
     };
     match backend.failover_test_start(&id, write).await {
-        Ok(r) if r.dry_run => Json(r).into_response(),
-        Ok(r) => {
+        Ok(mut r) => {
+            // REQ: AGT-007 — the version a plan asks to be applied against.
+            r.config_version = config_version(&backend).await;
+            if r.dry_run {
+                return Json(r).into_response();
+            }
             auth.record(
                 &actor,
                 "failover_test.start",
                 &r.node,
-                &serde_json::json!({
-                    "id": r.id,
-                    "group": r.group,
-                    "forSecs": r.for_secs,
-                    "until": r.until,
-                    "reason": reason_text,
-                    "probes": false,
-                    "requested": id,
-                }),
+                &start_entry(&r, &reason_text, Some(&id)),
             );
             (axum::http::StatusCode::CREATED, Json(r)).into_response()
         }
         Err(e) => e.into_response(),
     }
+}
+
+/// The configuration version now (a read: a replica may ask the primary, so off the runtime's
+/// worker); 0 when it can't be read.
+async fn config_version(backend: &Shared) -> u64 {
+    let b = Arc::clone(backend);
+    crate::blocking(move || Ok(b.config_version()))
+        .await
+        .unwrap_or(0)
+}
+
+/// `probes` and `probesOnly` as the request gave them: the probes are on unless turned off, and a
+/// run of probes only can't have them off.
+pub fn check_probes(probes: Option<bool>, only: Option<bool>) -> Result<(bool, bool), Problem> {
+    let only = only.unwrap_or(false);
+    if only && probes == Some(false) {
+        return Err(Problem::new(
+            Code::FailoverTestRequest,
+            "`probesOnly` runs only the probes, so `probes` can't be false",
+        )
+        .hint("Leave `probes` out, or drop `probesOnly`."));
+    }
+    Ok((probes.unwrap_or(true) || only, only))
+}
+
+/// The audit entry's details of a start: what was asked, and what started.
+pub fn start_entry(
+    r: &FailoverTestStart,
+    reason: &str,
+    requested: Option<&str>,
+) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "id": r.id,
+        "group": r.group,
+        "forSecs": r.for_secs,
+        "until": r.until,
+        "reason": reason,
+        "probes": r.probes,
+        "probesOnly": r.probes_only,
+    });
+    if let (Some(node), Some(o)) = (requested, v.as_object_mut()) {
+        o.insert("requested".into(), node.into());
+    }
+    v
+}
+
+/// The audit entry's details of an end: how it ended and what the probes came to.
+pub fn end_entry(r: &FailoverTestResult, requested: Option<&str>) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "id": r.id,
+        "group": r.group,
+        "endedBy": r.ended_by,
+        "ranSecs": r.ran_secs,
+        "verdict": r.verdict,
+        "probesOnly": r.probes_only,
+    });
+    if let (Some(node), Some(o)) = (requested, v.as_object_mut()) {
+        o.insert("requested".into(), node.into());
+    }
+    v
 }
 
 /// End a node's failover test early.
@@ -189,13 +256,7 @@ async fn end(
                 &actor,
                 "failover_test.end",
                 &r.node,
-                &serde_json::json!({
-                    "id": r.id,
-                    "group": r.group,
-                    "endedBy": r.ended_by,
-                    "ranSecs": r.ran_secs,
-                    "requested": id,
-                }),
+                &end_entry(&r, Some(&id)),
             );
             Json(r).into_response()
         }
@@ -206,8 +267,9 @@ async fn end(
 /// The failover test running on a node, and the last results.
 ///
 /// The running test (its group, the backups and regular upstreams, the seconds left, who started
-/// it, and how many names the backups have answered so far), and the last five results the node
-/// kept in memory, newest first (a restart clears them).
+/// it, how many names the backups have answered so far, and the probes that have come back with
+/// what they come to), and the last five results the node kept in memory, newest first (a restart
+/// clears them).
 #[utoipa::path(get, path = "/api/v1/nodes/{id}/failover-test", tag = "system", operation_id = "failover_test_status",
     params(("id" = String, Path, description = "`local`, or a node's ID, site, or pod name.")),
     responses(
@@ -254,5 +316,66 @@ mod tests {
         let e = check_secs(Some(301)).unwrap_err();
         assert!(!e.detail.contains("drill"), "{}", e.detail);
         assert!(!e.hint.clone().unwrap_or_default().contains("drill"));
+    }
+
+    // REQ: UPS-014 (ADR-277) — the probes are on unless turned off; a run of probes only has them on
+    // by definition, so asking for it with `probes` false is a contradiction (422), not a guess.
+    #[test]
+    fn ups_014_the_probes_are_on_unless_off_and_probes_only_cannot_have_them_off() {
+        assert_eq!(check_probes(None, None).unwrap(), (true, false));
+        assert_eq!(check_probes(Some(true), None).unwrap(), (true, false));
+        assert_eq!(check_probes(Some(false), None).unwrap(), (false, false));
+        assert_eq!(
+            check_probes(Some(true), Some(false)).unwrap(),
+            (true, false)
+        );
+        assert_eq!(
+            check_probes(Some(false), Some(false)).unwrap(),
+            (false, false)
+        );
+        assert_eq!(check_probes(None, Some(true)).unwrap(), (true, true));
+        assert_eq!(check_probes(Some(true), Some(true)).unwrap(), (true, true));
+        let e = check_probes(Some(false), Some(true)).unwrap_err();
+        assert_eq!((e.code, e.status), (Code::FailoverTestRequest, 422));
+        assert!(e.detail.contains("probesOnly"), "{}", e.detail);
+    }
+
+    // REQ: UPS-014 (ADR-277) — the audit entries: a start says whether probes run and whether only
+    // they do, an end says how it ended and what the probes came to, and `requested` is there only
+    // when a user named the node.
+    #[test]
+    fn ups_014_the_audit_entries_say_the_probes_and_the_verdict() {
+        let start = FailoverTestStart {
+            id: "ft1".into(),
+            group: "default".into(),
+            for_secs: 30,
+            until: "2026-12-13T10:00:30Z".into(),
+            probes: true,
+            probes_only: true,
+            ..FailoverTestStart::default()
+        };
+        let v = start_entry(&start, "why", Some("pi"));
+        assert_eq!(
+            v,
+            serde_json::json!({"id": "ft1", "group": "default", "forSecs": 30,
+                "until": "2026-12-13T10:00:30Z", "reason": "why", "probes": true,
+                "probesOnly": true, "requested": "pi"})
+        );
+        assert!(start_entry(&start, "", None).get("requested").is_none());
+        let end = FailoverTestResult {
+            id: "ft1".into(),
+            group: "default".into(),
+            ended_by: "done".into(),
+            ran_secs: 12,
+            verdict: "partly".into(),
+            probes_only: true,
+            ..FailoverTestResult::default()
+        };
+        assert_eq!(
+            end_entry(&end, None),
+            serde_json::json!({"id": "ft1", "group": "default", "endedBy": "done",
+                "ranSecs": 12, "verdict": "partly", "probesOnly": true})
+        );
+        assert_eq!(end_entry(&end, Some("pi"))["requested"], "pi");
     }
 }

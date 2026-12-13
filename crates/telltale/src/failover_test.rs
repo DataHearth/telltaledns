@@ -10,6 +10,12 @@
 //! A test is the node's own state: nothing is written to the configuration, a restart ends it
 //! (and leaves no end entry), and DNS never depends on this module: if the task or a lock here
 //! fails, the group's own deadline ends the effect at its time.
+//!
+//! The probes (ADR-277): unless they are off, the node also asks each backup directly, with
+//! [`Upstream::exchange`] and never through the group, for a few lookups of made-up names under
+//! `example.com`, and judges the answers by their code. The verdict comes from the probes alone.
+//! A run of probes only (`probes_only`) is the same function without the order: no deadline is
+//! stored in the group, no member moves, and maintenance doesn't refuse it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,14 +24,16 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use telltale_api::FailoverTestWrite;
+use telltale_api::failover_test_api::{end_entry, start_entry};
 use telltale_api::model::{
-    ActiveFailoverTest, FailoverTestCheck, FailoverTestResult, FailoverTestStart,
-    FailoverTestState, FailoverTestUpstream,
+    ActiveFailoverTest, FailoverTestCheck, FailoverTestProbe, FailoverTestResult,
+    FailoverTestStart, FailoverTestState, FailoverTestUpstream,
 };
 use telltale_api::problem::{Code, Problem};
 use telltale_cluster::net::Cluster;
+use telltale_proto::{NameBuf, class, rcode, rtype, summarize};
 use telltale_upstream::health::{Breaker, HealthSnapshot, Outcome};
-use telltale_upstream::{Group, TestRefusal, Upstream};
+use telltale_upstream::{ExchangeError, Group, Question, TestRefusal, Upstream};
 use tracing::info;
 
 use crate::http::Sources;
@@ -48,6 +56,19 @@ const TICK: Duration = Duration::from_secs(1);
 /// The audit entries' actor when no one acted: the test's time ran out, or a change ended it.
 const SYSTEM: &str = "failover test";
 
+/// At most this many probe lookups to one backup.
+const PROBES_PER_BACKUP: usize = 3;
+/// At most this many probe lookups in one test, whatever the number of backups.
+const PROBES_MAX: usize = 6;
+/// The documentation domain the made-up names are under.
+const PROBE_DOMAIN: &str = "example.com";
+/// Letters and digits in a made-up label (the lookup is for a name nobody has).
+const PROBE_LABEL_LEN: usize = 16;
+/// The longest a probe waits for an answer.
+const PROBE_LIMIT: Duration = Duration::from_secs(5);
+/// A probe isn't started with less time than this before the test ends.
+const PROBE_MIN_LEFT: Duration = Duration::from_millis(100);
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -63,6 +84,8 @@ pub(crate) enum Why {
     ConfigChanged,
     /// The node entered maintenance.
     Maintenance,
+    /// A run of probes only: its last probe came back.
+    Done,
 }
 
 impl Why {
@@ -73,6 +96,7 @@ impl Why {
             Self::EndedEarly => "ended_early",
             Self::ConfigChanged => "config_changed",
             Self::Maintenance => "maintenance",
+            Self::Done => "done",
         }
     }
 
@@ -82,8 +106,20 @@ impl Why {
             Self::EndedEarly => "it was ended early",
             Self::ConfigChanged => "the upstream settings changed",
             Self::Maintenance => "the node entered maintenance",
+            Self::Done => "the last probe came back",
         }
     }
+}
+
+/// The task that calls [`finish`]: it is not aborted, the others are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    /// Neither: the API, or a start that found a test already over.
+    Other,
+    /// The task that looks once a second.
+    Watcher,
+    /// The task that makes the probes.
+    Prober,
 }
 
 /// The test this node runs: the group and its upstreams as they were handed in, and the counters
@@ -106,8 +142,16 @@ struct Running {
     deadline: Instant,
     for_secs: u32,
     by: String,
+    /// Only the probes run: no deadline is stored in the group, and maintenance doesn't end it.
+    probes_only: bool,
+    /// How many probe lookups it will make (0: none).
+    probes_planned: u32,
+    /// The probes that have come back, in order.
+    probes: Vec<FailoverTestProbe>,
     /// The watching task.
-    abort: Option<tokio::task::AbortHandle>,
+    watch: Option<tokio::task::AbortHandle>,
+    /// The task that makes the probes.
+    prober: Option<tokio::task::AbortHandle>,
 }
 
 /// REQ: UPS-014 (ADR-277) — this node's failover tests: the one it runs, the last results, and
@@ -173,8 +217,41 @@ fn list_text(names: &[String]) -> String {
     }
 }
 
-/// What a test will do, in plain words.
-fn preview(secs: u32, node: &str, group: &str, backups: &[String], members: &[String]) -> String {
+/// What a test will do, in plain words. `probes`: how many lookups of made-up names the node will
+/// ask the backups directly (0: none); `only`: nothing else happens.
+fn preview(
+    secs: u32,
+    node: &str,
+    group: &str,
+    backups: &[String],
+    members: &[String],
+    probes: usize,
+    only: bool,
+) -> String {
+    let b = list_text(backups);
+    if only {
+        return format!(
+            "For up to {secs} seconds {node} sends {probes} lookups of made-up names under {PROBE_DOMAIN} straight to {b}, the backup{} of the group `{group}`, and says whether they answered. No household name moves: the group keeps asking its upstreams in the usual order. Nothing is saved to the configuration.",
+            if backups.len() == 1 { "" } else { "s" }
+        );
+    }
+    let text = what_it_does(secs, node, group, backups, members);
+    if probes == 0 {
+        return text;
+    }
+    format!(
+        "{text} It also sends {probes} lookups of made-up names under {PROBE_DOMAIN} straight to {b}, spread over the test: the verdict comes from them, so a node with little traffic still gets one."
+    )
+}
+
+/// The sentence a test without probes says.
+fn what_it_does(
+    secs: u32,
+    node: &str,
+    group: &str,
+    backups: &[String],
+    members: &[String],
+) -> String {
     let (b, m) = (list_text(backups), list_text(members));
     let (backup_noun, member_noun, order, trigger) = (
         if backups.len() == 1 {
@@ -204,14 +281,19 @@ fn preview(secs: u32, node: &str, group: &str, backups: &[String], members: &[St
 }
 
 /// The change marker's text at the start. The reason is never in it.
-fn started_text(node: &str, group: &str, secs: u32) -> String {
-    format!("failover test of group {group} on {node} for {secs} s")
+fn started_text(node: &str, group: &str, secs: u32, only: bool) -> String {
+    if only {
+        format!("failover probes of group {group} on {node} for up to {secs} s")
+    } else {
+        format!("failover test of group {group} on {node} for {secs} s")
+    }
 }
 
 /// The change marker's text at the end.
-fn ended_text(node: &str, group: &str, ran_secs: u64, why: Why) -> String {
+fn ended_text(node: &str, group: &str, ran_secs: u64, why: Why, only: bool) -> String {
     format!(
-        "failover test of group {group} on {node} ended after {ran_secs} s: {}",
+        "failover {} of group {group} on {node} ended after {ran_secs} s: {}",
+        if only { "probes" } else { "test" },
         why.words()
     )
 }
@@ -240,8 +322,9 @@ fn not_closed(ups: &[Arc<Upstream>]) -> Vec<String> {
 // ---- Preconditions ----
 
 /// Every precondition of a test of `group` now, from the node's state and the breakers' snapshots:
-/// no query is sent and nothing is changed (a dry run is this).
-fn checks(src: &Sources, group: &Group, at_ms: u64) -> Vec<FailoverTestCheck> {
+/// no query is sent and nothing is changed (a dry run is this). A run of probes only (`only`) moves
+/// no household name and no member, so the only thing it waits for is that nothing else runs.
+fn checks(src: &Sources, group: &Group, at_ms: u64, only: bool) -> Vec<FailoverTestCheck> {
     let check = |code: &str, ok: bool, yes: String, no: String| FailoverTestCheck {
         code: code.to_owned(),
         ok,
@@ -250,7 +333,24 @@ fn checks(src: &Sources, group: &Group, at_ms: u64) -> Vec<FailoverTestCheck> {
     let maintenance = src.maintenance.current(at_ms).is_some();
     let running = lock(&src.failover_tests.running)
         .as_ref()
-        .map(|r| r.name.clone());
+        .map(|r| (r.name.clone(), r.probes_only));
+    let no_test = check(
+        "no_test",
+        running.is_none(),
+        "No failover test runs on this node.".into(),
+        match running {
+            Some((name, true)) => {
+                format!("Failover probes of group `{name}` already run on this node.")
+            }
+            Some((name, false)) => {
+                format!("A failover test of group `{name}` already runs on this node.")
+            }
+            None => String::new(),
+        },
+    );
+    if only {
+        return vec![no_test];
+    }
     let benched = not_closed(group.members());
     let backups_down = not_closed(group.backups());
     let backup_up = backups_down.len() < group.backups().len();
@@ -262,15 +362,7 @@ fn checks(src: &Sources, group: &Group, at_ms: u64) -> Vec<FailoverTestCheck> {
             "This node is not in maintenance.".into(),
             "This node is in maintenance: a test needs it serving.".into(),
         ),
-        check(
-            "no_test",
-            running.is_none(),
-            "No failover test runs on this node.".into(),
-            format!(
-                "A failover test of group `{}` already runs on this node.",
-                running.unwrap_or_default()
-            ),
-        ),
+        no_test,
         check(
             "members_closed",
             benched.is_empty(),
@@ -339,22 +431,48 @@ fn shared_with(router: &telltale_upstream::Router, group: &Group, up: &Upstream)
         .collect()
 }
 
-fn active_problem(this: &str, group: &str) -> Problem {
+/// `only`: the one that runs is a run of probes only.
+fn active_problem(this: &str, group: &str, only: bool) -> Problem {
     Problem::new(
         Code::FailoverTestActive,
-        format!("{this} is already running a failover test of group `{group}`"),
+        format!(
+            "{this} is already running {} of group `{group}`",
+            if only {
+                "failover probes"
+            } else {
+                "a failover test"
+            }
+        ),
     )
     .hint("End it with DELETE /api/v1/nodes/{id}/failover-test, or wait for it to finish.")
+}
+
+/// The group of the test that runs, and whether it is a run of probes only.
+fn running_group(src: &Sources) -> (String, bool) {
+    lock(&src.failover_tests.running)
+        .as_ref()
+        .map(|r| (r.name.clone(), r.probes_only))
+        .unwrap_or_default()
 }
 
 // ---- Starting ----
 
 /// REQ: UPS-014 (ADR-277) — starts (or dry-runs) a test on this node; the API checked the
 /// request.
-#[allow(clippy::too_many_lines)] // the checks, the refusals, the record and the marker: one sequence
 pub(crate) async fn start_here(
     src: Arc<Sources>,
     w: FailoverTestWrite,
+) -> Result<FailoverTestStart, Problem> {
+    start_inner(src, w, None).await
+}
+
+/// [`start_here`] with the probes spread over `pace` instead of the test's length (the tests give a
+/// short one so that they needn't wait for the length of a real test).
+#[allow(clippy::too_many_lines)] // the checks, the refusals, the record and the marker: one sequence
+async fn start_inner(
+    src: Arc<Sources>,
+    w: FailoverTestWrite,
+    pace: Option<Duration>,
 ) -> Result<FailoverTestStart, Problem> {
     // A test whose time ran out (or whose group was rebuilt) but wasn't settled yet isn't running.
     reap(&src).await;
@@ -362,7 +480,14 @@ pub(crate) async fn start_here(
     let this = label(&src);
     let group = find_group(&src, &w.group)?;
     let (backups, members) = (names(group.backups()), names(group.members()));
-    let checks = checks(&src, &group, at_ms);
+    let only = w.probes_only;
+    let probing = w.probes || only;
+    let planned = if probing {
+        probes_planned(backups.len())
+    } else {
+        0
+    };
+    let checks = checks(&src, &group, at_ms, only);
     let until_ms = at_ms.saturating_add(u64::from(w.for_secs) * 1000);
     let mut out = FailoverTestStart {
         id: String::new(),
@@ -372,20 +497,29 @@ pub(crate) async fn start_here(
         since: time_text(at_ms),
         until: time_text(until_ms),
         for_secs: w.for_secs,
-        preview: preview(w.for_secs, &this, &group.name, &backups, &members),
+        preview: preview(
+            w.for_secs,
+            &this,
+            &group.name,
+            &backups,
+            &members,
+            planned,
+            only,
+        ),
         backups,
         members,
         checks: checks.clone(),
+        probes: probing,
+        probes_only: only,
+        probes_planned: u32::try_from(planned).unwrap_or(u32::MAX),
+        config_version: 0,
     };
     if w.dry_run {
         return Ok(out);
     }
     if checks.iter().any(|c| c.code == "no_test" && !c.ok) {
-        let running = lock(&src.failover_tests.running)
-            .as_ref()
-            .map(|r| r.name.clone())
-            .unwrap_or_default();
-        return Err(active_problem(&this, &running));
+        let (running, running_only) = running_group(&src);
+        return Err(active_problem(&this, &running, running_only));
     }
     let failing: Vec<&FailoverTestCheck> = checks.iter().filter(|c| !c.ok).collect();
     if !failing.is_empty() {
@@ -416,14 +550,22 @@ pub(crate) async fn start_here(
         .cloned()
         .collect();
     let by = w.by.clone();
+    let span = Duration::from_secs(u64::from(w.for_secs));
     {
         let mut slot = lock(&src.failover_tests.running);
         if let Some(r) = slot.as_ref() {
-            return Err(active_problem(&this, &r.name));
+            return Err(active_problem(&this, &r.name, r.probes_only));
         }
-        let deadline = group
-            .begin_failover_test(Instant::now(), Duration::from_secs(u64::from(w.for_secs)))
-            .map_err(|refusal| refused(&this, &group.name, refusal))?;
+        // A run of probes only stores no deadline in the group: its order is not touched.
+        let deadline = if only {
+            Instant::now()
+                .checked_add(span)
+                .unwrap_or_else(Instant::now)
+        } else {
+            group
+                .begin_failover_test(Instant::now(), span)
+                .map_err(|refusal| refused(&this, &group.name, refusal))?
+        };
         let running = Running {
             id: id.clone(),
             name: group.name.clone(),
@@ -442,12 +584,25 @@ pub(crate) async fn start_here(
             deadline,
             for_secs: w.for_secs,
             by: by.clone(),
-            abort: Some(spawn_watch(Arc::clone(&src), id.clone())),
+            probes_only: only,
+            probes_planned: out.probes_planned,
+            probes: Vec::new(),
+            watch: Some(spawn_watch(Arc::clone(&src), id.clone())),
+            prober: probing.then(|| {
+                spawn_probes(
+                    Arc::clone(&src),
+                    id.clone(),
+                    group.backups().to_vec(),
+                    schedule(group.backups().len(), pace.unwrap_or(span)),
+                    deadline,
+                    only,
+                )
+            }),
         };
         *slot = Some(running);
     }
     src.failover_tests.started.fetch_add(1, Ordering::Relaxed);
-    info!(%id, group = %group.name, for_secs = w.for_secs, "failover test started");
+    info!(%id, group = %group.name, for_secs = w.for_secs, probes = probing, probes_only = only, "failover test started");
     // REQ: OBS-033 — a change marker. The reason stays in the audit log.
     crate::annotations::record(telltale_api::model::Annotation {
         actor: Some(by),
@@ -456,7 +611,7 @@ pub(crate) async fn start_here(
         ..crate::annotations::marker(
             "failover_test.started",
             at_ms,
-            started_text(&this, &group.name, w.for_secs),
+            started_text(&this, &group.name, w.for_secs, only),
         )
     });
     out.id = id;
@@ -470,7 +625,7 @@ fn refused(this: &str, group: &str, r: TestRefusal) -> Problem {
             Code::FailoverTestRequest,
             format!("the group `{group}` has no backup upstreams: there is nothing to test"),
         ),
-        TestRefusal::AlreadyRunning => active_problem(this, group),
+        TestRefusal::AlreadyRunning => active_problem(this, group, false),
         TestRefusal::MemberNotClosed(n) => Problem::new(
             Code::FailoverTestRefused,
             format!(
@@ -529,9 +684,11 @@ fn verdict(src: &Sources, now: Instant, at_ms: u64) -> Option<(String, Why)> {
         .is_some_and(|g| Arc::ptr_eq(g, &r.group))
     {
         Why::ConfigChanged
-    } else if src.maintenance.starts() != r.maintenance_starts
-        || src.maintenance.current(at_ms).is_some()
+    } else if !r.probes_only
+        && (src.maintenance.starts() != r.maintenance_starts
+            || src.maintenance.current(at_ms).is_some())
     {
+        // A run of probes only moves no household name, so a node in maintenance keeps it.
         Why::Maintenance
     } else {
         return None;
@@ -546,7 +703,7 @@ pub(crate) async fn tick_for(src: &Arc<Sources>, id: &str, now: Instant, at_ms: 
         if running != id {
             return false;
         }
-        settle(src, Some(id), why, None, at_ms, false).await;
+        settle(src, Some(id), why, None, at_ms, Caller::Watcher).await;
         return false;
     }
     lock(&src.failover_tests.running)
@@ -558,7 +715,7 @@ pub(crate) async fn tick_for(src: &Arc<Sources>, id: &str, now: Instant, at_ms: 
 /// node entered maintenance, before the task looked.
 async fn reap(src: &Arc<Sources>) {
     if let Some((id, why)) = verdict(src, Instant::now(), now_ms()) {
-        settle(src, Some(&id), why, None, now_ms(), true).await;
+        settle(src, Some(&id), why, None, now_ms(), Caller::Other).await;
     }
 }
 
@@ -573,12 +730,19 @@ pub(crate) async fn end_now(
         Some(v) => format!("{by} via {v}"),
         None => by,
     };
-    settle(&src, None, Why::EndedEarly, Some(by), now_ms(), true)
-        .await
-        .ok_or_else(|| {
-            Problem::not_found(format!("no failover test runs on {}", label(&src)))
-                .hint("The last results are in GET /api/v1/nodes/{id}/failover-test.")
-        })
+    settle(
+        &src,
+        None,
+        Why::EndedEarly,
+        Some(by),
+        now_ms(),
+        Caller::Other,
+    )
+    .await
+    .ok_or_else(|| {
+        Problem::not_found(format!("no failover test runs on {}", label(&src)))
+            .hint("The last results are in GET /api/v1/nodes/{id}/failover-test.")
+    })
 }
 
 /// Takes the running test (the one with `id`, or whichever runs) and ends it: the group asks in
@@ -591,9 +755,9 @@ async fn settle(
     why: Why,
     by: Option<String>,
     at_ms: u64,
-    abort_task: bool,
+    caller: Caller,
 ) -> Option<FailoverTestResult> {
-    let res = finish(src, id, why, by.as_deref(), at_ms, abort_task)?;
+    let res = finish(src, id, why, by.as_deref(), at_ms, caller)?;
     if by.is_none()
         && let Some(auth) = src.auth.get().cloned()
     {
@@ -603,12 +767,7 @@ async fn settle(
                 &telltale_api::auth::Actor::system(SYSTEM),
                 "failover_test.end",
                 &r.node,
-                &serde_json::json!({
-                    "id": r.id,
-                    "group": r.group,
-                    "endedBy": r.ended_by,
-                    "ranSecs": r.ran_secs,
-                }),
+                &end_entry(&r, None),
             );
         })
         .await;
@@ -624,7 +783,7 @@ fn finish(
     why: Why,
     by: Option<&str>,
     at_ms: u64,
-    abort_task: bool,
+    caller: Caller,
 ) -> Option<FailoverTestResult> {
     let r = {
         let mut slot = lock(&src.failover_tests.running);
@@ -635,8 +794,19 @@ fn finish(
         }
         slot.take()?
     };
-    r.group.end_failover_test();
-    if abort_task && let Some(h) = &r.abort {
+    // A run of probes only stored no deadline in the group, so it has none to end.
+    if !r.probes_only {
+        r.group.end_failover_test();
+    }
+    // The task that calls this one is not aborted: it still has the audit entry to write.
+    if caller != Caller::Watcher
+        && let Some(h) = &r.watch
+    {
+        h.abort();
+    }
+    if caller != Caller::Prober
+        && let Some(h) = &r.prober
+    {
         h.abort();
     }
     let ended_ms = at_ms.min(r.until_ms);
@@ -647,7 +817,7 @@ fn finish(
         recent.truncate(KEEP);
     }
     let counter = match why {
-        Why::Expired => &src.failover_tests.completed,
+        Why::Expired | Why::Done => &src.failover_tests.completed,
         Why::EndedEarly => &src.failover_tests.ended_early,
         Why::ConfigChanged | Why::Maintenance => &src.failover_tests.interrupted,
     };
@@ -659,7 +829,7 @@ fn finish(
         ..crate::annotations::marker(
             "failover_test.ended",
             ended_ms,
-            ended_text(&res.node, &r.name, res.ran_secs, why),
+            ended_text(&res.node, &r.name, res.ran_secs, why, r.probes_only),
         )
     });
     Some(res)
@@ -702,6 +872,7 @@ fn upstream_row(
             .ewma
             .map(|d| (d.as_secs_f64() * 10_000.0).round() / 10.0),
         shared_with: shared.to_vec(),
+        verdict: None,
     }
 }
 
@@ -726,6 +897,70 @@ fn household(members_won: u64, backup_answers: u64, backups: usize, shared: bool
     s
 }
 
+/// What probes come to: every one passed, some did, none did, or there were none.
+fn verdict_word(passed: usize, total: usize) -> &'static str {
+    match (passed, total) {
+        (_, 0) => "no_probes",
+        (p, t) if p == t => "passed",
+        (0, _) => "failed",
+        _ => "partly",
+    }
+}
+
+/// [`verdict_word`] of the probes that went to `backup` (every probe, with `None`): from the probes
+/// alone, never from the household's counts.
+fn verdict_of(rows: &[FailoverTestProbe], backup: Option<&str>) -> &'static str {
+    let (passed, total) = rows
+        .iter()
+        .filter(|p| backup.is_none_or(|b| p.backup == b))
+        .fold((0, 0), |(ok, n), p| {
+            (ok + usize::from(p.result == "ok"), n + 1)
+        });
+    verdict_word(passed, total)
+}
+
+/// The probes in a sentence: how many passed, what they came to, and each backup's count with the
+/// kinds of failure.
+fn probes_line(rows: &[FailoverTestProbe], planned: u32, backups: &[String]) -> String {
+    if rows.is_empty() {
+        return if planned == 0 {
+            "Probes were off."
+        } else {
+            "No probe came back before it ended."
+        }
+        .to_owned();
+    }
+    let passed = rows.iter().filter(|p| p.result == "ok").count();
+    let each: Vec<String> = backups
+        .iter()
+        .filter_map(|b| {
+            let mine: Vec<&FailoverTestProbe> = rows.iter().filter(|p| &p.backup == b).collect();
+            if mine.is_empty() {
+                return None;
+            }
+            let ok = mine.iter().filter(|p| p.result == "ok").count();
+            let mut kinds: Vec<&str> = mine
+                .iter()
+                .filter(|p| p.result != "ok")
+                .map(|p| p.result.as_str())
+                .collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            Some(if kinds.is_empty() {
+                format!("{b} {ok} of {}", mine.len())
+            } else {
+                format!("{b} {ok} of {} ({})", mine.len(), kinds.join(", "))
+            })
+        })
+        .collect();
+    format!(
+        "Probes (direct lookups of made-up names): {passed} of {} passed ({}): {}.",
+        rows.len(),
+        verdict_of(rows, None),
+        each.join("; ")
+    )
+}
+
 fn result_of(src: &Sources, r: &Running, why: Why, ended_ms: u64) -> FailoverTestResult {
     let (nm, nb) = (r.members.len(), r.backups.len());
     let mut upstreams = Vec::with_capacity(nm + nb);
@@ -733,12 +968,9 @@ fn result_of(src: &Sources, r: &Running, why: Why, ended_ms: u64) -> FailoverTes
         upstreams.push(upstream_row(up, "member", &r.base[i], &r.shared[i]));
     }
     for (i, up) in r.backups.iter().enumerate() {
-        upstreams.push(upstream_row(
-            up,
-            "backup",
-            &r.base[nm + i],
-            &r.shared[nm + i],
-        ));
+        let mut row = upstream_row(up, "backup", &r.base[nm + i], &r.shared[nm + i]);
+        row.verdict = Some(verdict_of(&r.probes, Some(&up.name)).to_owned());
+        upstreams.push(row);
     }
     // Backups first: the order they are asked.
     upstreams.rotate_left(nm);
@@ -756,24 +988,39 @@ fn result_of(src: &Sources, r: &Running, why: Why, ended_ms: u64) -> FailoverTes
         .filter(|u| u.role == "backup" && u.breaker_opened)
         .map(|u| u.name.clone())
         .collect();
-    let household = household(members_won, backup_answers, nb, shared);
+    let household = if r.probes_only {
+        "No household name moved: only the probes ran.".to_owned()
+    } else {
+        household(members_won, backup_answers, nb, shared)
+    };
     let node = label(src);
     let ran_secs = (ended_ms.saturating_sub(r.since_ms) + 500) / 1000;
     let breaker = if opened.is_empty() {
         "No backup's circuit breaker opened.".to_owned()
     } else {
         format!(
-            "A backup's circuit breaker opened during the test: {}.",
+            "A backup's circuit breaker opened during the {}: {}.",
+            if r.probes_only { "probes" } else { "test" },
             list_text(&opened)
+        )
+    };
+    let probes_line = probes_line(&r.probes, r.probes_planned, &names(&r.backups));
+    let summary = if r.probes_only {
+        format!(
+            "Group `{}` on {node}: the probes ran for {ran_secs} s ({}). {household} {probes_line} {breaker}",
+            r.name,
+            why.words()
+        )
+    } else {
+        format!(
+            "Group `{}` on {node}: the failover test ran for {ran_secs} s ({}). Its backups answered {backup_answers} names. {household} {breaker} {probes_line}",
+            r.name,
+            why.words()
         )
     };
     FailoverTestResult {
         id: r.id.clone(),
-        summary: format!(
-            "Group `{}` on {node}: the failover test ran for {ran_secs} s ({}). Its backups answered {backup_answers} names. {household} {breaker}",
-            r.name,
-            why.words()
-        ),
+        summary,
         node,
         group: r.name.clone(),
         since: time_text(r.since_ms),
@@ -786,17 +1033,186 @@ fn result_of(src: &Sources, r: &Running, why: Why, ended_ms: u64) -> FailoverTes
         upstreams,
         backup_breaker_opened: !opened.is_empty(),
         household,
+        probes_only: r.probes_only,
+        probes_planned: r.probes_planned,
+        probe_results: r.probes.clone(),
+        verdict: verdict_of(&r.probes, None).to_owned(),
+    }
+}
+
+// ---- Probes ----
+
+/// One lookup the probes make: when after the start, and of which backup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slot {
+    at: Duration,
+    backup: usize,
+}
+
+/// How many lookups each probed backup gets: up to 3, fewer when there are more than two backups
+/// so that the test stays within 6 in all, and at least 1.
+fn probes_per_backup(backups: usize) -> usize {
+    (PROBES_MAX / backups.max(1)).clamp(1, PROBES_PER_BACKUP)
+}
+
+/// How many lookups the probes make for `backups` backups: at most 6. Past six backups, only the
+/// first six are asked, one lookup each.
+fn probes_planned(backups: usize) -> usize {
+    backups.min(PROBES_MAX) * probes_per_backup(backups)
+}
+
+/// When each lookup is made, in order: the first round at the start, the others spread over `span`
+/// (round `i` of `n` at `i / n` of it, so the last has the better part of a round's time left),
+/// every probed backup once per round.
+fn schedule(backups: usize, span: Duration) -> Vec<Slot> {
+    let per = u32::try_from(probes_per_backup(backups)).unwrap_or(1);
+    let mut out = Vec::new();
+    for round in 0..per {
+        let at = span.checked_mul(round).map_or(span, |d| d / per);
+        out.extend((0..backups.min(PROBES_MAX)).map(|backup| Slot { at, backup }));
+    }
+    out
+}
+
+/// A made-up name nobody has: a random label of letters and digits under `example.com`.
+fn probe_name() -> String {
+    const ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let bits: [u64; 2] = [rand::random(), rand::random()];
+    let label: String = bits
+        .iter()
+        .flat_map(|b| b.to_le_bytes())
+        .take(PROBE_LABEL_LEN)
+        .map(|b| char::from(ALPHABET[usize::from(b) % ALPHABET.len()]))
+        .collect();
+    format!("{label}.{PROBE_DOMAIN}")
+}
+
+/// What an answer or a failure comes to, as `ok` or one of a fixed set of words: never the text of
+/// an error, which can carry an address.
+fn probe_result(r: &Result<Vec<u8>, ExchangeError>) -> &'static str {
+    match r {
+        Ok(bytes) => match summarize(bytes).map(|s| s.rcode) {
+            Ok(rcode::NOERROR | rcode::NXDOMAIN) => "ok",
+            Ok(rcode::SERVFAIL) => "servfail",
+            Ok(rcode::REFUSED) => "refused",
+            Ok(_) => "other",
+            Err(_) => "bad_answer",
+        },
+        Err(ExchangeError::Timeout) => "timeout",
+        Err(ExchangeError::Io(_) | ExchangeError::Unresolved) => "network",
+        Err(ExchangeError::BadResponse) => "bad_answer",
+        Err(ExchangeError::Lame) => "servfail",
+    }
+}
+
+/// One probe: asks `up` directly (never through the group) for a made-up name and times it.
+async fn probe(up: &Upstream, timeout: Duration) -> FailoverTestProbe {
+    let started = Instant::now();
+    let result = match NameBuf::from_presentation(&probe_name()) {
+        Ok(name) => {
+            let question = Question {
+                name,
+                qtype: rtype::A,
+                qclass: class::IN,
+                dnssec_ok: false,
+                checking_disabled: false,
+                client_subnet: 0,
+            };
+            probe_result(&up.exchange(&question, timeout).await)
+        }
+        Err(_) => "other",
+    };
+    FailoverTestProbe {
+        backup: up.name.clone(),
+        result: result.to_owned(),
+        ms: (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
+    }
+}
+
+/// How long a probe of `up` waits: as long as a name `up` has to resolve itself may take, never more
+/// than [`PROBE_LIMIT`].
+fn probe_timeout(up: &Upstream) -> Duration {
+    up.timeout_for(true).min(PROBE_LIMIT)
+}
+
+/// Whether test `id` is the one that runs.
+fn is_current(src: &Sources, id: &str) -> bool {
+    lock(&src.failover_tests.running)
+        .as_ref()
+        .is_some_and(|r| r.id == id)
+}
+
+/// Keeps a probe's row with test `id`; false when that test is over (the row is dropped).
+fn push_probe(src: &Sources, id: &str, row: FailoverTestProbe) -> bool {
+    match lock(&src.failover_tests.running).as_mut() {
+        Some(r) if r.id == id => {
+            r.probes.push(row);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The task that makes the probes of test `id`, one after another on the `slots` ([`schedule`]). It stops
+/// when the test is over (the controller aborts it, and every step looks again), and starts no
+/// probe with less than [`PROBE_MIN_LEFT`] before `deadline`. A run of probes only (`finishes`) ends
+/// the test itself when the last probe is back.
+fn spawn_probes(
+    src: Arc<Sources>,
+    id: String,
+    backups: Vec<Arc<Upstream>>,
+    slots: Vec<Slot>,
+    deadline: Instant,
+    finishes: bool,
+) -> tokio::task::AbortHandle {
+    tokio::spawn(async move {
+        run_probes(&src, &id, &backups, &slots, deadline).await;
+        if finishes {
+            settle(&src, Some(&id), Why::Done, None, now_ms(), Caller::Prober).await;
+        }
+    })
+    .abort_handle()
+}
+
+/// The steps of [`spawn_probes`], over `slots` (the tests give their own times).
+async fn run_probes(
+    src: &Arc<Sources>,
+    id: &str,
+    backups: &[Arc<Upstream>],
+    slots: &[Slot],
+    deadline: Instant,
+) {
+    let started = tokio::time::Instant::now();
+    for slot in slots {
+        if let Some(at) = started.checked_add(slot.at) {
+            tokio::time::sleep_until(at).await;
+        }
+        let Some(up) = backups.get(slot.backup) else {
+            continue;
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left < PROBE_MIN_LEFT || !is_current(src, id) {
+            return;
+        }
+        let row = probe(up, probe_timeout(up).min(left)).await;
+        if !push_probe(src, id, row) {
+            return;
+        }
     }
 }
 
 // ---- Reading ----
 
 fn active_view(src: &Sources, r: &Running, now: Instant) -> ActiveFailoverTest {
-    let left = r.group.failover_test_left(now).map_or(0, ceil_secs);
+    let left = ceil_secs(r.deadline.saturating_duration_since(now));
     let node = label(src);
     ActiveFailoverTest {
         id: r.id.clone(),
-        status_line: format!("Failover test on {node}: {}, {left} s left.", r.name),
+        status_line: format!(
+            "Failover {} on {node}: {}, {left} s left.",
+            if r.probes_only { "probes" } else { "test" },
+            r.name
+        ),
         node,
         group: r.name.clone(),
         since: time_text(r.since_ms),
@@ -807,6 +1223,10 @@ fn active_view(src: &Sources, r: &Running, now: Instant) -> ActiveFailoverTest {
         members: names(&r.members),
         by: r.by.clone(),
         backup_answers: r.group.backup_answers().saturating_sub(r.base_answers),
+        probes_only: r.probes_only,
+        probes_planned: r.probes_planned,
+        probe_results: r.probes.clone(),
+        verdict: verdict_of(&r.probes, None).to_owned(),
     }
 }
 
@@ -885,14 +1305,7 @@ pub(crate) async fn handle(
                     &peer_actor(&via, &peer),
                     "failover_test.start",
                     &res.node,
-                    &serde_json::json!({
-                        "id": res.id,
-                        "group": res.group,
-                        "forSecs": res.for_secs,
-                        "until": res.until,
-                        "reason": reason,
-                        "probes": false,
-                    }),
+                    &start_entry(res, &reason, None),
                 );
             }
             crate::forward::encode_answer(r)
@@ -906,12 +1319,7 @@ pub(crate) async fn handle(
                     &peer_actor(&via, &peer),
                     "failover_test.end",
                     &res.node,
-                    &serde_json::json!({
-                        "id": res.id,
-                        "group": res.group,
-                        "endedBy": res.ended_by,
-                        "ranSecs": res.ran_secs,
-                    }),
+                    &end_entry(res, None),
                 );
             }
             crate::forward::encode_answer(r)
@@ -1011,5 +1419,7 @@ pub(crate) async fn send_status(
     call(cluster, peer, label, Op::Status, READ_DEADLINE).await
 }
 
+#[cfg(test)]
+mod probe_tests;
 #[cfg(test)]
 mod tests;

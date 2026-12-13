@@ -5849,7 +5849,7 @@
           "system"
         ],
         "summary": "The failover test running on a node, and the last results.",
-        "description": "The running test (its group, the backups and regular upstreams, the seconds left, who started\nit, and how many names the backups have answered so far), and the last five results the node\nkept in memory, newest first (a restart clears them).",
+        "description": "The running test (its group, the backups and regular upstreams, the seconds left, who started\nit, how many names the backups have answered so far, and the probes that have come back with\nwhat they come to), and the last five results the node kept in memory, newest first (a restart\nclears them).",
         "operationId": "failover_test_status",
         "parameters": [
           {
@@ -5900,7 +5900,7 @@
           "system"
         ],
         "summary": "Start a failover test of an upstream group on a node.",
-        "description": "For `forSecs` (15 to 300, default 60) the `group` asks its backup upstreams first, in the\norder they are listed, and its regular upstreams only when a backup is slow or fails. The\nnames this node looks up through that group go to its backups meanwhile, and the answers it\ngives are cached as usual. Nothing is saved to the configuration; the test ends by itself,\nwhen it is ended, when the node enters maintenance, or when the upstream, group, route, or\nlistener settings change, and a restart ends it. Refused (409 `failover_test_refused`, the\nfailing checks in the detail) while the node is in maintenance, a regular upstream of the group\nhas an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while\none runs on the node; 422 `failover_test_request` for an unknown group, a group without\nbackup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the\npreview without starting anything. Not a configuration change. Needs the admin role;\naudit-logged as `failover_test.start`.",
+        "description": "For `forSecs` (15 to 300, default 60) the `group` asks its backup upstreams first, in the\norder they are listed, and its regular upstreams only when a backup is slow or fails. The\nnames this node looks up through that group go to its backups meanwhile, and the answers it\ngives are cached as usual. Nothing is saved to the configuration; the test ends by itself,\nwhen it is ended, when the node enters maintenance, or when the upstream, group, route, or\nlistener settings change, and a restart ends it. Refused (409 `failover_test_refused`, the\nfailing checks in the detail) while the node is in maintenance, a regular upstream of the group\nhas an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while\none runs on the node; 422 `failover_test_request` for an unknown group, a group without\nbackup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the\npreview without starting anything or asking anyone. Unless `probes` is false, the node also\nasks each backup directly for lookups of made-up names under `example.com` (at most 3 per\nbackup and 6 in all, the first at the start and the rest spread over the time) and judges the\nanswers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.\n`probesOnly` runs only those lookups: no group changes its order and no household name\nmoves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a\nconfiguration change. Needs the admin role; audit-logged as `failover_test.start`.",
         "operationId": "failover_test_start",
         "parameters": [
           {
@@ -10824,6 +10824,23 @@
           "node": {
             "type": "string"
           },
+          "probeResults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailoverTestProbe"
+            },
+            "description": "The probes made so far, in the order they were made."
+          },
+          "probesOnly": {
+            "type": "boolean",
+            "description": "Whether only the probes run (no group changes its order)."
+          },
+          "probesPlanned": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many probe lookups it will make (0: none).",
+            "minimum": 0
+          },
           "secondsLeft": {
             "type": "integer",
             "format": "int64",
@@ -10838,6 +10855,10 @@
           },
           "until": {
             "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "description": "What the probes made so far come to: `passed`, `partly`, `failed`, or `no_probes`."
           }
         }
       },
@@ -15655,6 +15676,31 @@
           }
         }
       },
+      "FailoverTestProbe": {
+        "type": "object",
+        "description": "REQ: UPS-014 (ADR-277) — one direct lookup of a made-up name that the node asked a backup:\nthe backup, how it came out, and how long the node waited.",
+        "required": [
+          "backup",
+          "result",
+          "ms"
+        ],
+        "properties": {
+          "backup": {
+            "type": "string",
+            "description": "The backup's name."
+          },
+          "ms": {
+            "type": "number",
+            "format": "double",
+            "description": "Milliseconds from asking to the answer or the failure, measured by the node."
+          },
+          "result": {
+            "type": "string",
+            "description": "`ok` (NOERROR or NXDOMAIN came back), or why not: `timeout`, `network`, `refused`,\n`servfail`, `bad_answer`, `other`. Never the text of an error: it can carry an address.",
+            "example": "ok"
+          }
+        }
+      },
       "FailoverTestRequest": {
         "type": "object",
         "description": "REQ: UPS-014 (ADR-277) — `POST /api/v1/nodes/{id}/failover-test`.",
@@ -15676,6 +15722,22 @@
             "type": "string",
             "description": "The upstream group to test: one with backup upstreams.",
             "example": "default"
+          },
+          "probes": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the node also asks each backup directly for a few lookups of made-up names under\n`example.com` and judges the answers (default true): at most 3 per backup and 6 in all,\nthe first at the start and the rest spread over the time. The verdict comes from them.",
+            "example": true
+          },
+          "probesOnly": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Run only those lookups (default false): no household name moves and no group changes its\norder, so it is allowed in maintenance. Needs `probes` not to be false.",
+            "example": false
           },
           "reason": {
             "type": [
@@ -15727,7 +15789,7 @@
           },
           "endedBy": {
             "type": "string",
-            "description": "`expired` (its time ran out), `ended_early`, `config_changed` (the upstream, group, route\nor listener settings changed), or `maintenance` (the node entered maintenance)."
+            "description": "`expired` (its time ran out), `ended_early`, `config_changed` (the upstream, group, route\nor listener settings changed), `maintenance` (the node entered maintenance), or `done`\n(the last probe of a run of probes only came back)."
           },
           "forSecs": {
             "type": "integer",
@@ -15746,6 +15808,23 @@
           },
           "node": {
             "type": "string"
+          },
+          "probeResults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailoverTestProbe"
+            },
+            "description": "Every probe that ran, in the order they ran."
+          },
+          "probesOnly": {
+            "type": "boolean",
+            "description": "Whether only the probes ran: no group changed its order and no household name moved."
+          },
+          "probesPlanned": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many probe lookups were planned (0: none).",
+            "minimum": 0
           },
           "ranSecs": {
             "type": "integer",
@@ -15766,6 +15845,10 @@
               "$ref": "#/components/schemas/FailoverTestUpstream"
             },
             "description": "Every regular upstream and backup of the group, in the order they are asked."
+          },
+          "verdict": {
+            "type": "string",
+            "description": "What the probes came to: `passed` (every one answered NOERROR or NXDOMAIN), `partly`,\n`failed` (none did), or `no_probes` (they were off, or none ran). From the probes only:\nthe household's counts never change it."
           }
         }
       },
@@ -15800,6 +15883,12 @@
             },
             "description": "Every precondition (on a start, all hold)."
           },
+          "configVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The configuration version this was checked against (a plan sends it back in `If-Match`).",
+            "minimum": 0
+          },
           "dryRun": {
             "type": "boolean"
           },
@@ -15829,6 +15918,20 @@
           "preview": {
             "type": "string",
             "description": "In plain words, what it will do."
+          },
+          "probes": {
+            "type": "boolean",
+            "description": "Whether the node asks the backups directly for lookups of made-up names."
+          },
+          "probesOnly": {
+            "type": "boolean",
+            "description": "Whether only those lookups run: no group changes its order and no household name moves."
+          },
+          "probesPlanned": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many lookups it will make (0 when there are none); at most 6.",
+            "minimum": 0
           },
           "since": {
             "type": "string",
@@ -15931,6 +16034,13 @@
               "type": "string"
             },
             "description": "Other groups it is a member or backup of: its counters count their queries too."
+          },
+          "verdict": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A backup's own probes: `passed` (every one answered), `partly`, `failed` (none did), or\n`no_probes`. Absent for a regular upstream."
           },
           "won": {
             "type": "integer",

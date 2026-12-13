@@ -3268,6 +3268,17 @@ pub struct FailoverTestRequest {
     #[serde(default)]
     #[schema(example = "do the backups answer?")]
     pub reason: Option<String>,
+    /// Whether the node also asks each backup directly for a few lookups of made-up names under
+    /// `example.com` and judges the answers (default true): at most 3 per backup and 6 in all,
+    /// the first at the start and the rest spread over the time. The verdict comes from them.
+    #[serde(default)]
+    #[schema(example = true)]
+    pub probes: Option<bool>,
+    /// Run only those lookups (default false): no household name moves and no group changes its
+    /// order, so it is allowed in maintenance. Needs `probes` not to be false.
+    #[serde(default)]
+    #[schema(example = false)]
+    pub probes_only: Option<bool>,
 }
 
 /// REQ: UPS-014 (ADR-277) — one precondition of a failover test and whether it holds.
@@ -3306,10 +3317,37 @@ pub struct FailoverTestStart {
     pub checks: Vec<FailoverTestCheck>,
     /// In plain words, what it will do.
     pub preview: String,
+    /// Whether the node asks the backups directly for lookups of made-up names.
+    #[serde(default)]
+    pub probes: bool,
+    /// Whether only those lookups run: no group changes its order and no household name moves.
+    #[serde(default)]
+    pub probes_only: bool,
+    /// How many lookups it will make (0 when there are none); at most 6.
+    #[serde(default)]
+    pub probes_planned: u32,
+    /// The configuration version this was checked against (a plan sends it back in `If-Match`).
+    #[serde(default)]
+    pub config_version: u64,
+}
+
+/// REQ: UPS-014 (ADR-277) — one direct lookup of a made-up name that the node asked a backup:
+/// the backup, how it came out, and how long the node waited.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverTestProbe {
+    /// The backup's name.
+    pub backup: String,
+    /// `ok` (NOERROR or NXDOMAIN came back), or why not: `timeout`, `network`, `refused`,
+    /// `servfail`, `bad_answer`, `other`. Never the text of an error: it can carry an address.
+    #[schema(example = "ok")]
+    pub result: String,
+    /// Milliseconds from asking to the answer or the failure, measured by the node.
+    pub ms: f64,
 }
 
 /// REQ: UPS-014 (ADR-277) — the failover test running on a node.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveFailoverTest {
     pub id: String,
@@ -3327,6 +3365,18 @@ pub struct ActiveFailoverTest {
     pub backup_answers: u64,
     /// In one line, for a banner.
     pub status_line: String,
+    /// Whether only the probes run (no group changes its order).
+    #[serde(default)]
+    pub probes_only: bool,
+    /// How many probe lookups it will make (0: none).
+    #[serde(default)]
+    pub probes_planned: u32,
+    /// The probes made so far, in the order they were made.
+    #[serde(default)]
+    pub probe_results: Vec<FailoverTestProbe>,
+    /// What the probes made so far come to: `passed`, `partly`, `failed`, or `no_probes`.
+    #[serde(default)]
+    pub verdict: String,
 }
 
 /// REQ: UPS-014 (ADR-277) — what one upstream of the group did during a failover test: the
@@ -3353,6 +3403,10 @@ pub struct FailoverTestUpstream {
     /// Other groups it is a member or backup of: its counters count their queries too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_with: Vec<String>,
+    /// A backup's own probes: `passed` (every one answered), `partly`, `failed` (none did), or
+    /// `no_probes`. Absent for a regular upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
 }
 
 /// REQ: UPS-014 (ADR-277) — the result of a failover test: exact figures only (counters read at
@@ -3369,7 +3423,8 @@ pub struct FailoverTestResult {
     /// How long it ran, in seconds.
     pub ran_secs: u64,
     /// `expired` (its time ran out), `ended_early`, `config_changed` (the upstream, group, route
-    /// or listener settings changed), or `maintenance` (the node entered maintenance).
+    /// or listener settings changed), `maintenance` (the node entered maintenance), or `done`
+    /// (the last probe of a run of probes only came back).
     pub ended_by: String,
     /// Who started it.
     pub by: String,
@@ -3383,6 +3438,20 @@ pub struct FailoverTestResult {
     pub household: String,
     /// The result in a few sentences.
     pub summary: String,
+    /// Whether only the probes ran: no group changed its order and no household name moved.
+    #[serde(default)]
+    pub probes_only: bool,
+    /// How many probe lookups were planned (0: none).
+    #[serde(default)]
+    pub probes_planned: u32,
+    /// Every probe that ran, in the order they ran.
+    #[serde(default)]
+    pub probe_results: Vec<FailoverTestProbe>,
+    /// What the probes came to: `passed` (every one answered NOERROR or NXDOMAIN), `partly`,
+    /// `failed` (none did), or `no_probes` (they were off, or none ran). From the probes only:
+    /// the household's counts never change it.
+    #[serde(default)]
+    pub verdict: String,
 }
 
 /// REQ: UPS-014 (ADR-277) — `GET /api/v1/nodes/{id}/failover-test`.

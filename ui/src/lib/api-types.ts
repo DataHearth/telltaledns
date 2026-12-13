@@ -2123,8 +2123,9 @@ export interface paths {
         /**
          * The failover test running on a node, and the last results.
          * @description The running test (its group, the backups and regular upstreams, the seconds left, who started
-         *     it, and how many names the backups have answered so far), and the last five results the node
-         *     kept in memory, newest first (a restart clears them).
+         *     it, how many names the backups have answered so far, and the probes that have come back with
+         *     what they come to), and the last five results the node kept in memory, newest first (a restart
+         *     clears them).
          */
         get: operations["failover_test_status"];
         put?: never;
@@ -2140,8 +2141,13 @@ export interface paths {
          *     has an open circuit breaker, or no backup has a closed one; 409 `failover_test_active` while
          *     one runs on the node; 422 `failover_test_request` for an unknown group, a group without
          *     backup upstreams, or a bad length or reason. `?dryRun=true` returns every check and the
-         *     preview without starting anything. Not a configuration change. Needs the admin role;
-         *     audit-logged as `failover_test.start`.
+         *     preview without starting anything or asking anyone. Unless `probes` is false, the node also
+         *     asks each backup directly for lookups of made-up names under `example.com` (at most 3 per
+         *     backup and 6 in all, the first at the start and the rest spread over the time) and judges the
+         *     answers: NOERROR and NXDOMAIN pass; the `verdict` of the result comes from them alone.
+         *     `probesOnly` runs only those lookups: no group changes its order and no household name
+         *     moves, so maintenance doesn't refuse it; it ends when the last lookup is done. Not a
+         *     configuration change. Needs the admin role; audit-logged as `failover_test.start`.
          */
         post: operations["failover_test_start"];
         /**
@@ -3568,12 +3574,23 @@ export interface components {
             id: string;
             members: string[];
             node: string;
+            /** @description The probes made so far, in the order they were made. */
+            probeResults?: components["schemas"]["FailoverTestProbe"][];
+            /** @description Whether only the probes run (no group changes its order). */
+            probesOnly?: boolean;
+            /**
+             * Format: int32
+             * @description How many probe lookups it will make (0: none).
+             */
+            probesPlanned?: number;
             /** Format: int64 */
             secondsLeft: number;
             since: string;
             /** @description In one line, for a banner. */
             statusLine: string;
             until: string;
+            /** @description What the probes made so far come to: `passed`, `partly`, `failed`, or `no_probes`. */
+            verdict?: string;
         };
         /** @description REQ: CLU-014 — one node's share of a device's queries. */
         AffinityNode: {
@@ -5673,6 +5690,25 @@ export interface components {
             detail: string;
             ok: boolean;
         };
+        /**
+         * @description REQ: UPS-014 (ADR-277) — one direct lookup of a made-up name that the node asked a backup:
+         *     the backup, how it came out, and how long the node waited.
+         */
+        FailoverTestProbe: {
+            /** @description The backup's name. */
+            backup: string;
+            /**
+             * Format: double
+             * @description Milliseconds from asking to the answer or the failure, measured by the node.
+             */
+            ms: number;
+            /**
+             * @description `ok` (NOERROR or NXDOMAIN came back), or why not: `timeout`, `network`, `refused`,
+             *     `servfail`, `bad_answer`, `other`. Never the text of an error: it can carry an address.
+             * @example ok
+             */
+            result: string;
+        };
         /** @description REQ: UPS-014 (ADR-277) — `POST /api/v1/nodes/{id}/failover-test`. */
         FailoverTestRequest: {
             /**
@@ -5686,6 +5722,19 @@ export interface components {
              * @example default
              */
             group: string;
+            /**
+             * @description Whether the node also asks each backup directly for a few lookups of made-up names under
+             *     `example.com` and judges the answers (default true): at most 3 per backup and 6 in all,
+             *     the first at the start and the rest spread over the time. The verdict comes from them.
+             * @example true
+             */
+            probes?: boolean | null;
+            /**
+             * @description Run only those lookups (default false): no household name moves and no group changes its
+             *     order, so it is allowed in maintenance. Needs `probes` not to be false.
+             * @example false
+             */
+            probesOnly?: boolean | null;
             /**
              * @description Why, in a few words (1 to 200 characters, one line); it shows in the audit log.
              * @example do the backups answer?
@@ -5709,7 +5758,8 @@ export interface components {
             ended: string;
             /**
              * @description `expired` (its time ran out), `ended_early`, `config_changed` (the upstream, group, route
-             *     or listener settings changed), or `maintenance` (the node entered maintenance).
+             *     or listener settings changed), `maintenance` (the node entered maintenance), or `done`
+             *     (the last probe of a run of probes only came back).
              */
             endedBy: string;
             /** Format: int32 */
@@ -5719,6 +5769,15 @@ export interface components {
             household: string;
             id: string;
             node: string;
+            /** @description Every probe that ran, in the order they ran. */
+            probeResults?: components["schemas"]["FailoverTestProbe"][];
+            /** @description Whether only the probes ran: no group changed its order and no household name moved. */
+            probesOnly?: boolean;
+            /**
+             * Format: int32
+             * @description How many probe lookups were planned (0: none).
+             */
+            probesPlanned?: number;
             /**
              * Format: int64
              * @description How long it ran, in seconds.
@@ -5729,6 +5788,12 @@ export interface components {
             summary: string;
             /** @description Every regular upstream and backup of the group, in the order they are asked. */
             upstreams: components["schemas"]["FailoverTestUpstream"][];
+            /**
+             * @description What the probes came to: `passed` (every one answered NOERROR or NXDOMAIN), `partly`,
+             *     `failed` (none did), or `no_probes` (they were off, or none ran). From the probes only:
+             *     the household's counts never change it.
+             */
+            verdict?: string;
         };
         /** @description REQ: UPS-014 (ADR-277) — a failover test started (or, with `dryRun`, what would happen). */
         FailoverTestStart: {
@@ -5736,6 +5801,11 @@ export interface components {
             backups: string[];
             /** @description Every precondition (on a start, all hold). */
             checks: components["schemas"]["FailoverTestCheck"][];
+            /**
+             * Format: int64
+             * @description The configuration version this was checked against (a plan sends it back in `If-Match`).
+             */
+            configVersion?: number;
             dryRun: boolean;
             /** Format: int32 */
             forSecs: number;
@@ -5748,6 +5818,15 @@ export interface components {
             node: string;
             /** @description In plain words, what it will do. */
             preview: string;
+            /** @description Whether the node asks the backups directly for lookups of made-up names. */
+            probes?: boolean;
+            /** @description Whether only those lookups run: no group changes its order and no household name moves. */
+            probesOnly?: boolean;
+            /**
+             * Format: int32
+             * @description How many lookups it will make (0 when there are none); at most 6.
+             */
+            probesPlanned?: number;
             /** @description When it started and ends (RFC 3339; on a dry run, as if now). */
             since: string;
             until: string;
@@ -5790,6 +5869,11 @@ export interface components {
             role: string;
             /** @description Other groups it is a member or backup of: its counters count their queries too. */
             sharedWith?: string[];
+            /**
+             * @description A backup's own probes: `passed` (every one answered), `partly`, `failed` (none did), or
+             *     `no_probes`. Absent for a regular upstream.
+             */
+            verdict?: string | null;
             /**
              * Format: int64
              * @description Queries whose winning answer came from it (all groups it is in).

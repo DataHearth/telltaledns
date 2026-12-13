@@ -4237,7 +4237,10 @@ async fn ups_014_failover_test_requests_over_http() {
     )
     .await;
     assert!(v["hint"].as_str().unwrap().contains("15 to 300"), "{v}");
-    for body in [r#"{"group":"default","probes":true}"#, r#"{"forSecs":30}"#] {
+    for body in [
+        r#"{"group":"default","raiseAlerts":true}"#,
+        r#"{"forSecs":30}"#,
+    ] {
         let (s, _, v) = send(&app, call("POST", Some(&app.bearer), Some(body))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
     }

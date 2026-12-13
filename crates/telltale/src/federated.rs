@@ -4618,6 +4618,8 @@ mod ephemeral_tests {
                         reason: String::new(),
                         by: "olga".into(),
                         dry_run: true,
+                        probes: false,
+                        probes_only: false,
                     },
                     sent_ms: crate::maintenance::now_ms(),
                 })
@@ -4674,6 +4676,8 @@ mod ephemeral_tests {
             reason: "do the backups answer?".into(),
             by: "olga".into(),
             dry_run: true,
+            probes: false,
+            probes_only: false,
         };
         let fresh = crate::maintenance::now_ms;
         let start = |group: &str, sent_ms: u64| crate::failover_test::Op::Start {

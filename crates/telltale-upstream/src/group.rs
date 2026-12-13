@@ -27,6 +27,24 @@ pub enum Strategy {
 /// Probability that `fastest` explores another member (`spec/04` §4: ε = 5%).
 const EPSILON: f64 = 0.05;
 
+/// REQ: UPS-014 (ADR-277) — the longest a failover test holds a group on its backups, whoever
+/// asked: the engine clamps to it, so the API's range (15 to 300 seconds) is not the only bound.
+pub const FAILOVER_TEST_MAX: Duration = Duration::from_secs(300);
+
+/// REQ: UPS-014 (ADR-277) — why a failover test can't begin on a group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TestRefusal {
+    /// The group has no backup upstreams.
+    NoBackups,
+    /// A test is running on the group (its deadline is still ahead).
+    AlreadyRunning,
+    /// A regular member's breaker isn't closed (open or half-open): the group isn't in its normal
+    /// state. The names of those members.
+    MemberNotClosed(Vec<String>),
+    /// No backup has a closed breaker: nothing would answer first. The names of the backups.
+    NoBackupClosed(Vec<String>),
+}
+
 /// A successful resolution.
 #[derive(Clone, Debug)]
 pub struct Answer {
@@ -76,6 +94,12 @@ pub struct Group {
     /// REQ: UPS-013, OBS-011 (ADR-264) — queries a backup of this group answered
     /// (`telltale_upstream_group_backup_answers_total`).
     backup_answers: AtomicU64,
+    /// REQ: UPS-014 (ADR-277) — when the group was built: `forced_until` counts from here.
+    born: Instant,
+    /// REQ: UPS-014 (ADR-277) — a failover test's deadline, in nanoseconds after `born` (0: no
+    /// test). Read by the attempt order of a group with backups, one relaxed load, and by nothing
+    /// else on a query's path.
+    forced_until: AtomicU64,
 }
 
 /// A query's attempt order: the attempts, and how many of its first entries start together.
@@ -100,6 +124,8 @@ impl Group {
             rr: AtomicUsize::new(0),
             wrr: Mutex::new(vec![0; n]),
             backup_answers: AtomicU64::new(0),
+            born: Instant::now(),
+            forced_until: AtomicU64::new(0),
         }
     }
 
@@ -150,6 +176,99 @@ impl Group {
         if self.backups.iter().any(|b| b.id == id) {
             self.backup_answers.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// REQ: UPS-014 (ADR-277) — whether a deadline stored as `until` (nanoseconds after `born`; 0
+    /// is none) is still ahead after `elapsed`.
+    fn ahead(until: u64, elapsed: Duration) -> bool {
+        until != 0 && elapsed < Duration::from_nanos(until)
+    }
+
+    /// REQ: UPS-014 (ADR-277) — whether a failover test holds this group on its backups at `now`:
+    /// one relaxed load and a comparison, no clock read of its own (`now` is the query's).
+    fn failover_test_on(&self, now: Instant) -> bool {
+        Self::ahead(
+            self.forced_until.load(Ordering::Relaxed),
+            now.saturating_duration_since(self.born),
+        )
+    }
+
+    /// REQ: UPS-014 (ADR-277) — begins a failover test: for `dur` (at least 1 ns, at most
+    /// [`FAILOVER_TEST_MAX`] whatever the caller asked) a query's attempt order puts this group's
+    /// backups first and its regular members after them, as last resorts. Nothing is written
+    /// anywhere, no breaker is touched, and the clock ends it: no timer is needed. Returns the
+    /// deadline.
+    ///
+    /// Refused ([`TestRefusal`]): a group without backups; a test still running (an expired
+    /// deadline is replaced); a regular member whose breaker isn't closed; no backup whose breaker
+    /// is closed. The members' and backups' breakers are read once (one lock each), here, never by
+    /// a query.
+    ///
+    /// # Errors
+    /// The reasons above.
+    pub fn begin_failover_test(&self, now: Instant, dur: Duration) -> Result<Instant, TestRefusal> {
+        if self.backups.is_empty() {
+            return Err(TestRefusal::NoBackups);
+        }
+        let elapsed = now.saturating_duration_since(self.born);
+        let mut seen = self.forced_until.load(Ordering::Acquire);
+        if Self::ahead(seen, elapsed) {
+            return Err(TestRefusal::AlreadyRunning);
+        }
+        let not_closed =
+            |u: &Arc<Upstream>| u.health.snapshot().breaker != crate::health::Breaker::Closed;
+        let benched: Vec<String> = self
+            .members
+            .iter()
+            .filter(|m| not_closed(m))
+            .map(|m| m.name.clone())
+            .collect();
+        if !benched.is_empty() {
+            return Err(TestRefusal::MemberNotClosed(benched));
+        }
+        if self.backups.iter().all(not_closed) {
+            return Err(TestRefusal::NoBackupClosed(
+                self.backups.iter().map(|b| b.name.clone()).collect(),
+            ));
+        }
+        let until = elapsed.saturating_add(dur.clamp(Duration::from_nanos(1), FAILOVER_TEST_MAX));
+        let until = u64::try_from(until.as_nanos()).unwrap_or(u64::MAX).max(1);
+        loop {
+            match self.forced_until.compare_exchange(
+                seen,
+                until,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Ok(self
+                        .born
+                        .checked_add(Duration::from_nanos(until))
+                        .unwrap_or(now));
+                }
+                // Another caller got in between: a live deadline refuses, a stale one is replaced.
+                Err(cur) if Self::ahead(cur, elapsed) => return Err(TestRefusal::AlreadyRunning),
+                Err(cur) => seen = cur,
+            }
+        }
+    }
+
+    /// REQ: UPS-014 (ADR-277) — ends a failover test at once (the order is the usual one again for
+    /// the next query). Harmless when none runs.
+    pub fn end_failover_test(&self) {
+        self.forced_until.store(0, Ordering::Release);
+    }
+
+    /// REQ: UPS-014 (ADR-277) — how long a failover test still holds this group on its backups at
+    /// `now`, or `None` when none does (also at the deadline itself).
+    pub fn failover_test_left(&self, now: Instant) -> Option<Duration> {
+        let until = self.forced_until.load(Ordering::Relaxed);
+        if until == 0 {
+            return None;
+        }
+        Duration::from_nanos(until)
+            .checked_sub(now.saturating_duration_since(self.born))
+            .filter(|left| !left.is_zero())
     }
 
     pub fn strategy(&self) -> Strategy {
@@ -203,6 +322,14 @@ impl Group {
     /// member has a closed breaker the backups are not asked for admission (it isn't read-only: it
     /// takes a half-open probe): the check is one `is_empty` on a local, and a group without
     /// backups does nothing more than before.
+    ///
+    /// REQ: UPS-014 (ADR-277) — while a failover test runs ([`Self::begin_failover_test`]) the
+    /// group is held on its backups: the members with a closed breaker are asked after them, as
+    /// last resorts (a member that is not admitted joins them as before, and a half-open probe
+    /// keeps its place ahead), the backups are in the order whatever the members' breakers say
+    /// (the member `without` included), `parallel` races nothing, and a benched backup joins the
+    /// last resorts. After the test's time the order is the one above again, with nothing to
+    /// undo: the test is one deadline the group reads.
     fn attempt_order(&self, now: Instant, without: Option<u16>) -> Order {
         // Sized to the members only: the same allocations as for a group without backups.
         let mut ready = Vec::with_capacity(self.members.len());
@@ -221,6 +348,24 @@ impl Group {
                 Admission::Probe => ready.push((i, true)),
                 Admission::No => rest.push(i),
             }
+        }
+        // REQ: UPS-014 (ADR-277) — a failover test holds the group on its backups: the members
+        // with a closed breaker leave the ordered list for the last resorts (a half-open probe
+        // keeps its place ahead), and `closed` is emptied, so the backups below are eligible.
+        // This is before the strategy, so the round-robin and weighted counters don't move for
+        // members that are not asked first. The check is one `is_empty` on a local when the group
+        // has no backups, and one relaxed load otherwise.
+        let held = !self.backups.is_empty() && self.failover_test_on(now);
+        if held {
+            ready.retain(|&(i, _)| {
+                if closed.contains(&i) {
+                    rest.push(i);
+                    false
+                } else {
+                    true
+                }
+            });
+            closed.clear();
         }
         match self.strategy {
             Strategy::RoundRobin if !ready.is_empty() => {
@@ -254,8 +399,11 @@ impl Group {
         // REQ: UPS-013 (ADR-264) — the backups, only while no member has a closed breaker (no
         // backup gets a name while a regular member's breaker is closed), and the member the query
         // leaves out counts by its own breaker.
-        let eligible =
-            !self.backups.is_empty() && closed.is_empty() && !self.left_out_closed(without);
+        // REQ: UPS-014 (ADR-277) — a test holds the group on its backups whatever the members'
+        // breakers say.
+        let eligible = !self.backups.is_empty()
+            && closed.is_empty()
+            && (held || !self.left_out_closed(without));
         if eligible {
             racing = racing.min(ready.len());
             let n = self.members.len();
@@ -1012,5 +1160,352 @@ mod tests {
         assert!(a.count_total > 0, "the counter works: {a:?}");
         assert_eq!(a.count_total, b.count_total, "{a:?} vs {b:?}");
         assert_eq!(a.bytes_total, b.bytes_total, "{a:?} vs {b:?}");
+    }
+
+    const SEC: Duration = Duration::from_secs(1);
+
+    /// A group of `n` members and `b` backups (ids 11, 12, ...), and a `now` taken after it was
+    /// built: the group's clock starts at its construction, so an instant read before it is
+    /// before the start of every deadline (and a deadline "to the nanosecond" would be off by
+    /// the time the build took).
+    fn tested(n: u16, b: u16, strategy: Strategy) -> (Group, Instant) {
+        let t = Instant::now();
+        let g = Group::new("g", members(n, t), strategy).with_backups(backups(b));
+        (g, Instant::now())
+    }
+
+    /// `(id, hedge_now)` at each position of the attempt order.
+    fn hedging(g: &Group, now: Instant, without: Option<u16>) -> Vec<(u16, bool)> {
+        g.attempt_order(now, without)
+            .attempts
+            .iter()
+            .map(|a| (a.up.id, a.hedge_now))
+            .collect()
+    }
+
+    /// REQ: UPS-014 (ADR-277) — during a failover test the backups come first, in their listed
+    /// order, and the regular members after them as last resorts (asked together once the order
+    /// reaches the first of them), whatever the strategy; the last backup is the patient one; the
+    /// strategy's counters (`rr`, `wrr`) don't move while no half-open probe is in the order; and
+    /// `parallel` races nothing.
+    #[test]
+    fn ups_014_a_test_asks_backups_first_and_members_as_last_resorts_for_every_strategy() {
+        for strategy in ALL_STRATEGIES {
+            let (g, now) = tested(3, 2, strategy);
+            g.begin_failover_test(now, 60 * SEC).unwrap();
+            for _ in 0..50 {
+                assert_eq!(ids(&g, now, None), [11, 12, 1, 2, 3], "{strategy:?}");
+            }
+            assert_eq!(g.rr.load(Ordering::Relaxed), 0, "{strategy:?}: rr moved");
+            assert!(
+                g.wrr.lock().iter().all(|w| *w == 0),
+                "{strategy:?}: wrr moved"
+            );
+            assert_eq!(g.attempt_order(now, None).racing, 0, "{strategy:?}");
+            assert_eq!(
+                hedging(&g, now, None),
+                [(11, false), (12, false), (1, true), (2, true), (3, true)],
+                "{strategy:?}: members are last resorts"
+            );
+            assert_eq!(
+                patience(&g, now),
+                [(11, false), (12, true), (1, false), (2, false), (3, false)],
+                "{strategy:?}: the last closed backup is the patient one"
+            );
+        }
+    }
+
+    /// REQ: UPS-014 (ADR-277) — a half-open probe stays first, ahead of the backups, during a
+    /// test (a member whose breaker opens after the test began is benched like in any group); the
+    /// strategy counters then move exactly as they do for a group whose members are all benched.
+    #[test]
+    fn ups_014_a_half_open_probe_stays_ahead_of_the_backups_during_a_test() {
+        for strategy in ALL_STRATEGIES {
+            let (g, now) = tested(2, 2, strategy);
+            g.begin_failover_test(now, 300 * SEC).unwrap();
+            open(&g.members()[0], now);
+            let later = now + 11 * SEC;
+            assert_eq!(
+                hedging(&g, later, None),
+                [(1, true), (11, false), (12, false), (2, true)],
+                "{strategy:?}"
+            );
+            // The control: the same two members benched, no test: the same order, the same counter.
+            let t = Instant::now();
+            let ups = members(2, t);
+            open(&ups[0], t);
+            open(&ups[1], t + 5 * SEC);
+            let control = Group::new("c", ups, strategy).with_backups(backups(2));
+            assert_eq!(
+                hedging(&control, t + 11 * SEC, None),
+                [(1, true), (11, false), (12, false), (2, true)],
+                "{strategy:?}: control"
+            );
+            assert_eq!(
+                g.rr.load(Ordering::Relaxed),
+                control.rr.load(Ordering::Relaxed),
+                "{strategy:?}: as for a group whose members are all benched"
+            );
+        }
+    }
+
+    /// REQ: UPS-014 (ADR-277) — a backup that is benched joins the last resorts with the members:
+    /// the closed backup leads, and the benched one is the last of the order (it failed most
+    /// recently).
+    #[test]
+    fn ups_014_a_benched_backup_joins_the_last_resorts() {
+        let (g, now) = tested(3, 2, Strategy::Failover);
+        g.begin_failover_test(now, 60 * SEC).unwrap();
+        open(&g.backups()[0], now);
+        assert_eq!(ids(&g, now, None), [12, 1, 2, 3, 11]);
+        assert_eq!(
+            hedging(&g, now, None),
+            [(12, false), (1, true), (2, true), (3, true), (11, true)]
+        );
+    }
+
+    /// REQ: UPS-014, UPS-013 (ADR-277, ADR-264) — a member the query leaves out (a bogus answer's
+    /// retry) gets no attempt, not even as a last resort, during a test either; the others are last
+    /// resorts behind the backups. In a group of one the left-out member leaves `closed` empty, and
+    /// the backups are in the order only because the test is.
+    #[test]
+    fn ups_014_a_left_out_member_gets_no_attempt_during_a_test() {
+        let (g, now) = tested(3, 2, Strategy::Failover);
+        assert_eq!(ids(&g, now, Some(2)), [1, 3], "no test: members only");
+        g.begin_failover_test(now, 60 * SEC).unwrap();
+        assert_eq!(ids(&g, now, Some(2)), [11, 12, 1, 3]);
+        // A group of one: the left-out member is closed, so without a test no backup is eligible
+        // (the pin of `ups_013_a_left_out_member_is_never_replaced_by_a_backup`).
+        let (one, now) = tested(1, 2, Strategy::Failover);
+        assert_eq!(ids(&one, now, Some(1)), Vec::<u16>::new());
+        one.begin_failover_test(now, 60 * SEC).unwrap();
+        assert_eq!(ids(&one, now, Some(1)), [11, 12]);
+    }
+
+    /// REQ: UPS-014, DNS-011 (ADR-277, ADR-201) — the retry of a bogus answer that came from a
+    /// backup (the usual answerer during a test) leaves that backup out: the other backups come
+    /// first, then the members as last resorts; with one backup, the members alone.
+    #[test]
+    fn ups_014_the_backup_a_retry_leaves_out_gets_no_attempt() {
+        let (g, now) = tested(2, 2, Strategy::Failover);
+        g.begin_failover_test(now, 60 * SEC).unwrap();
+        assert_eq!(ids(&g, now, Some(11)), [12, 1, 2]);
+        let (g, now) = tested(2, 1, Strategy::Failover);
+        g.begin_failover_test(now, 60 * SEC).unwrap();
+        assert_eq!(ids(&g, now, Some(11)), [1, 2]);
+        assert!(
+            g.attempt_order(now, Some(11))
+                .attempts
+                .iter()
+                .all(|a| a.hedge_now)
+        );
+    }
+
+    /// REQ: UPS-014 (ADR-277) — a test ends at its deadline to the nanosecond: the instant before
+    /// it the backups lead and the time left is 1 ns; at the deadline the order is the usual one.
+    #[test]
+    fn ups_014_the_test_ends_at_its_deadline_to_the_nanosecond() {
+        let (g, now) = tested(3, 2, Strategy::Failover);
+        let deadline = g.begin_failover_test(now, 60 * SEC).unwrap();
+        assert_eq!(deadline.saturating_duration_since(now), 60 * SEC);
+        assert_eq!(g.failover_test_left(now), Some(60 * SEC));
+        let last = deadline.checked_sub(Duration::from_nanos(1)).unwrap();
+        assert_eq!(ids(&g, last, None), [11, 12, 1, 2, 3]);
+        assert_eq!(g.failover_test_left(last), Some(Duration::from_nanos(1)));
+        assert_eq!(ids(&g, deadline, None), [1, 2, 3]);
+        assert_eq!(g.failover_test_left(deadline), None);
+        // Ended by hand: the order is the usual one at once, and a second end is harmless.
+        let (g, now) = tested(3, 2, Strategy::Failover);
+        g.begin_failover_test(now, 60 * SEC).unwrap();
+        g.end_failover_test();
+        assert_eq!(ids(&g, now, None), [1, 2, 3]);
+        assert_eq!(g.failover_test_left(now), None);
+        g.end_failover_test();
+    }
+
+    /// REQ: UPS-014 (ADR-277) — a deadline that has run out never blocks a new test (it is
+    /// replaced), a running one does; ending lets another begin.
+    #[test]
+    fn ups_014_a_stale_deadline_does_not_block_a_new_test() {
+        let (g, now) = tested(2, 1, Strategy::Failover);
+        let first = g.begin_failover_test(now, 15 * SEC).unwrap();
+        let just_before = first.checked_sub(Duration::from_nanos(1)).unwrap();
+        assert_eq!(
+            g.begin_failover_test(now + 14 * SEC, 15 * SEC),
+            Err(TestRefusal::AlreadyRunning)
+        );
+        assert_eq!(
+            g.begin_failover_test(just_before, SEC),
+            Err(TestRefusal::AlreadyRunning),
+            "a nanosecond before the deadline it still runs"
+        );
+        let second = g.begin_failover_test(first, 20 * SEC).unwrap();
+        assert_eq!(second, first + 20 * SEC, "replaced at the deadline");
+        let before_second = second.checked_sub(Duration::from_nanos(1)).unwrap();
+        assert_eq!(ids(&g, before_second, None), [11, 1, 2]);
+        assert_eq!(
+            g.begin_failover_test(first, 20 * SEC),
+            Err(TestRefusal::AlreadyRunning)
+        );
+        g.end_failover_test();
+        assert!(g.begin_failover_test(first, 20 * SEC).is_ok());
+    }
+
+    /// REQ: UPS-014 (ADR-277) — the engine caps a test at 300 seconds whatever the caller asked
+    /// (the API's range is not the only bound), and holds it for at least a nanosecond.
+    #[test]
+    fn ups_014_the_engine_caps_a_test_at_300_seconds() {
+        assert_eq!(FAILOVER_TEST_MAX, Duration::from_secs(300));
+        for asked in [
+            Duration::from_secs(301),
+            Duration::from_secs(3600),
+            Duration::MAX,
+        ] {
+            let (g, now) = tested(2, 1, Strategy::Failover);
+            let deadline = g.begin_failover_test(now, asked).unwrap();
+            assert_eq!(deadline, now + FAILOVER_TEST_MAX, "{asked:?}");
+            assert_eq!(g.failover_test_left(now), Some(FAILOVER_TEST_MAX));
+            assert_eq!(ids(&g, deadline, None), [1, 2], "{asked:?}: over at 300 s");
+        }
+        let (g, now) = tested(2, 1, Strategy::Failover);
+        let deadline = g.begin_failover_test(now, Duration::ZERO).unwrap();
+        assert_eq!(deadline, now + Duration::from_nanos(1));
+        assert_eq!(g.failover_test_left(now), Some(Duration::from_nanos(1)));
+        assert_eq!(
+            ids(&g, now, None),
+            [11, 1, 2],
+            "a zero-length test still holds an instant"
+        );
+        assert_eq!(ids(&g, deadline, None), [1, 2]);
+    }
+
+    /// REQ: UPS-014 (ADR-277) — without a test the order is what it was: no backup, the members in
+    /// their strategy's order, and the counters of the strategy move (the control of the counter
+    /// assertions above); after a test it is the same again.
+    #[test]
+    fn ups_014_without_a_test_the_order_is_unchanged() {
+        for strategy in ALL_STRATEGIES {
+            let (g, now) = tested(3, 2, strategy);
+            for _ in 0..50 {
+                let mut order = ids(&g, now, None);
+                order.sort_unstable();
+                assert_eq!(order, [1, 2, 3], "{strategy:?}");
+            }
+            if strategy == Strategy::RoundRobin {
+                assert_eq!(g.rr.load(Ordering::Relaxed), 50, "rr moves without a test");
+            }
+            g.begin_failover_test(now, 60 * SEC).unwrap();
+            g.end_failover_test();
+            let mut order = ids(&g, now, None);
+            order.sort_unstable();
+            assert_eq!(order, [1, 2, 3], "{strategy:?}: after a test");
+        }
+        let (g, now) = tested(3, 2, Strategy::Failover);
+        assert_eq!(ids(&g, now, None), [1, 2, 3]);
+        assert_eq!(g.failover_test_left(now), None);
+    }
+
+    /// REQ: UPS-014 (ADR-277) — a test is refused for a group without backups, with a regular
+    /// member whose breaker is open or half-open (naming it), and with no backup whose breaker is
+    /// closed (naming them); a refusal stores nothing.
+    #[test]
+    fn ups_014_begin_refuses_without_backups_with_a_benched_member_and_without_a_closed_backup() {
+        let t = Instant::now();
+        let plain = Group::new("p", members(2, t), Strategy::Failover);
+        let now = Instant::now();
+        assert_eq!(
+            plain.begin_failover_test(now, 60 * SEC),
+            Err(TestRefusal::NoBackups)
+        );
+        assert_eq!(plain.failover_test_left(now), None);
+
+        let (g, now) = tested(2, 1, Strategy::Failover);
+        open(&g.members()[1], now);
+        assert_eq!(
+            g.begin_failover_test(now, 60 * SEC),
+            Err(TestRefusal::MemberNotClosed(vec!["u2".to_owned()]))
+        );
+        // After its backoff the next order makes it half-open (the probe): still not closed.
+        let later = now + 11 * SEC;
+        let _ = g.attempt_order(later, None);
+        assert_eq!(g.members()[1].health.snapshot().breaker, Breaker::HalfOpen);
+        assert_eq!(
+            g.begin_failover_test(later, 60 * SEC),
+            Err(TestRefusal::MemberNotClosed(vec!["u2".to_owned()]))
+        );
+        assert_eq!(g.failover_test_left(later), None, "nothing stored");
+
+        let (g, now) = tested(2, 2, Strategy::Failover);
+        for b in g.backups() {
+            open(b, now);
+        }
+        assert_eq!(
+            g.begin_failover_test(now, 60 * SEC),
+            Err(TestRefusal::NoBackupClosed(vec![
+                "u11".to_owned(),
+                "u12".to_owned()
+            ]))
+        );
+        assert_eq!(g.failover_test_left(now), None);
+        assert_eq!(ids(&g, now, None), [1, 2]);
+        // One closed backup is enough.
+        let (g, now) = tested(2, 2, Strategy::Failover);
+        open(&g.backups()[0], now);
+        assert!(g.begin_failover_test(now, 60 * SEC).is_ok());
+    }
+
+    /// REQ: UPS-014, NFR-001 (ADR-277) — a group's attempt order costs the same number of
+    /// allocations whether or not a test deadline is stored in it (one that has run out, here: the
+    /// state of every group with backups after its first test), and exactly one more per query, a
+    /// vector for the last resorts, while a test holds it: 1000 orders, 3 regular members and 2
+    /// backups. A group without backups never reads the deadline at all (the `is_empty` of
+    /// `ups_013_attempt_order_allocates_no_more_with_a_backup_than_without`).
+    #[test]
+    fn ups_014_attempt_order_allocates_no_more_with_a_test_deadline_stored_than_without() {
+        let t = Instant::now();
+        let make = || Group::new("a", members(3, t), Strategy::Failover).with_backups(backups(2));
+        let (plain, stored, during) = (make(), make(), make());
+        let now = Instant::now();
+        stored
+            .begin_failover_test(now, Duration::from_nanos(1))
+            .unwrap();
+        during.begin_failover_test(now, 60 * SEC).unwrap();
+        let later = now + SEC;
+        // Warm up: the first call may set up thread-local state.
+        for g in [&plain, &stored, &during] {
+            let _ = g.attempt_order(later, None);
+        }
+        let count = |g: &Group, at: Instant| {
+            allocation_counter::measure(|| {
+                for _ in 0..1000 {
+                    let order = g.attempt_order(at, None);
+                    std::hint::black_box(&order);
+                    drop(order);
+                }
+            })
+        };
+        let (a, b) = (count(&plain, later), count(&stored, later));
+        assert!(a.count_total > 0, "the counter works: {a:?}");
+        assert_eq!(a.count_total, b.count_total, "{a:?} vs {b:?}");
+        assert_eq!(a.bytes_total, b.bytes_total, "{a:?} vs {b:?}");
+        // During a test: the closed members move to a vector of last resorts (one allocation, 32
+        // bytes for up to four entries), and the order has five attempts (80 bytes) not three (48).
+        let c = count(&during, now);
+        eprintln!(
+            "ups_014 allocation counts per 1000 orders: without a test {} allocations {} bytes, \
+             deadline stored {} allocations {} bytes, during a test {} allocations {} bytes",
+            a.count_total,
+            a.bytes_total,
+            b.count_total,
+            b.bytes_total,
+            c.count_total,
+            c.bytes_total
+        );
+        assert_eq!(c.count_total, a.count_total + 1000, "{a:?} vs {c:?}");
+        assert_eq!(
+            c.bytes_total,
+            a.bytes_total + 1000 * (32 + 32),
+            "{a:?} vs {c:?}"
+        );
     }
 }

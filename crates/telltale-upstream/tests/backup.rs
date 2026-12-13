@@ -549,3 +549,132 @@ async fn ups_013_checks_of_a_backup_send_only_the_roots_ns() {
         "queries only"
     );
 }
+
+const SEC: Duration = Duration::from_secs(1);
+
+/// REQ: UPS-014 (ADR-277) — during a failover test a fast backup answers every name and the
+/// regular member is asked none of them; the control, the same two stubs in a group with no test,
+/// asks the member for every name and the backup for none. The backup is measured at 300 ms
+/// ([`slow_hedging`]), so the hedge delay that would start the member as a last resort is some
+/// 470 ms or more by the third name, not the 20 ms floor of a backup that answers in a millisecond:
+/// a loaded machine does not change what is asserted.
+#[tokio::test]
+async fn ups_014_members_are_not_asked_while_a_fast_backup_answers() {
+    let good = |tag| Mode::Healthy {
+        tag,
+        delay: Duration::ZERO,
+    };
+    let names = ["one.example", "two.example", "three.example"];
+    let (a, x) = (stub(good(1)).await, stub(good(2)).await);
+    let g = Group::new("g", vec![upstream(1, &a)], Strategy::Failover)
+        .with_backups(vec![slow_hedging(2, &x)]);
+    g.begin_failover_test(Instant::now(), 60 * SEC).unwrap();
+    for name in names {
+        let r = g.resolve(question(name), 2 * SEC).await.unwrap();
+        assert_eq!((tag(&r.bytes), r.upstream_id), (2, 2), "{name}");
+    }
+    assert_eq!(
+        (a.count(), x.count()),
+        (0, names.len()),
+        "the member was asked nothing"
+    );
+
+    // The control: no test, the same stubs: the member answers, the backup is never asked.
+    let (a, x) = (stub(good(1)).await, stub(good(2)).await);
+    let g = Group::new("g", vec![upstream(1, &a)], Strategy::Failover)
+        .with_backups(vec![slow_hedging(2, &x)]);
+    for name in names {
+        let r = g.resolve(question(name), 2 * SEC).await.unwrap();
+        assert_eq!((tag(&r.bytes), r.upstream_id), (1, 1), "{name}");
+    }
+    assert_eq!((a.count(), x.count()), (names.len(), 0), "the control");
+}
+
+/// REQ: UPS-014, UPS-006 (ADR-277) — a backup that fails (SERVFAIL, at once) lets the regular
+/// member answer within the same query: the backup was asked first, the member second, and the
+/// client got the member's answer.
+#[tokio::test]
+async fn ups_014_a_failing_backup_falls_back_to_a_member() {
+    let (a, x) = (
+        stub(Mode::Healthy {
+            tag: 1,
+            delay: Duration::ZERO,
+        })
+        .await,
+        stub(Mode::ServFail).await,
+    );
+    let g = Group::new("g", vec![upstream(1, &a)], Strategy::Failover)
+        .with_backups(vec![upstream(2, &x)]);
+    g.begin_failover_test(Instant::now(), 60 * SEC).unwrap();
+    let r = g.resolve(question("fall.example"), 2 * SEC).await.unwrap();
+    assert_eq!(
+        (tag(&r.bytes), r.upstream_id),
+        (1, 1),
+        "the member answered"
+    );
+    assert_eq!(
+        (x.count(), a.count()),
+        (1, 1),
+        "the backup first, then the member"
+    );
+}
+
+/// REQ: UPS-014 (ADR-277) — a backup that is slower than its hedge delay lets the regular member
+/// in: the member answers and wins, as the documentation says ("a regular upstream is asked only
+/// when a backup is slow or fails"). The backup answers after 800 ms, against the 100 ms hedge
+/// delay of a backup not measured yet and a 1.5 s attempt timeout, so a loaded machine has 700 ms
+/// to spare on either side.
+#[tokio::test]
+async fn ups_014_a_slow_backup_lets_the_member_answer_after_its_hedge_delay() {
+    let (a, x) = (
+        stub(Mode::Healthy {
+            tag: 1,
+            delay: Duration::ZERO,
+        })
+        .await,
+        stub(Mode::Healthy {
+            tag: 2,
+            delay: 800 * MS,
+        })
+        .await,
+    );
+    let g = Group::new("g", vec![upstream(1, &a)], Strategy::Failover)
+        .with_backups(vec![upstream_with_timeout(2, &x, 1500 * MS)]);
+    g.begin_failover_test(Instant::now(), 60 * SEC).unwrap();
+    let r = g.resolve(question("slow.example"), 2 * SEC).await.unwrap();
+    assert_eq!(
+        (tag(&r.bytes), r.upstream_id),
+        (1, 1),
+        "the member answered first"
+    );
+    assert_eq!(x.count(), 1, "the backup was asked first");
+    assert_eq!(a.count(), 1, "the member only after the hedge delay");
+}
+
+/// REQ: UPS-014, UPS-013 (ADR-277, ADR-264) — with healthy upstreams a test opens no circuit
+/// breaker, and the group does not count as running on its backup (the gauge reads
+/// `on_backup`): the test is not a failure of anything. (What a failing backup comes to is counted
+/// as for any attempt: see the controller's result.)
+#[tokio::test]
+async fn ups_014_a_test_opens_no_breaker_and_leaves_the_group_gauge_at_zero() {
+    let good = |tag| Mode::Healthy {
+        tag,
+        delay: Duration::ZERO,
+    };
+    let (a, x) = (stub(good(1)).await, stub(good(2)).await);
+    let (member, backup) = (upstream(1, &a), slow_hedging(2, &x));
+    let g = Group::new("g", vec![Arc::clone(&member)], Strategy::Failover)
+        .with_backups(vec![Arc::clone(&backup)]);
+    g.begin_failover_test(Instant::now(), 60 * SEC).unwrap();
+    for name in ["one.example", "two.example"] {
+        let r = g.resolve(question(name), 2 * SEC).await.unwrap();
+        assert_eq!(tag(&r.bytes), 2, "{name}");
+    }
+    for up in [&member, &backup] {
+        let s = up.health.snapshot();
+        assert_eq!(s.breaker, Breaker::Closed, "{}", up.name);
+        assert_eq!(s.opens, [0, 0], "{}", up.name);
+    }
+    assert!(!g.on_backup(), "the gauge stays at zero");
+    assert!(g.failover_test_left(Instant::now()).is_some());
+}

@@ -1,11 +1,15 @@
-// REQ: UPS-013, API-004 (ADR-264, T44.2) — a group lists backup upstreams in the web UI: the form of an upstream group has a Backup
-// upstreams field next to its members. It offers upstreams that are not members, sends them in the order they were ticked and sends no
-// key while none is ticked, and the form shows the server's refusal of a backup like any other. The test server is the real one; a
-// refusal it would not give is a route's. Expects the admin 1-ui.spec.ts leaves; run alone, the first `beforeAll` makes it (as
-// 17-settings-ux.spec.ts does). What the file makes it removes again.
+// REQ: UPS-013, API-004, API-005 (ADR-264, T44.2) — a group lists backup upstreams in the web UI: the form of an upstream group has a
+// Backup upstreams field next to its members (it offers upstreams that are not members, sends them in the order they were ticked and
+// sends no key while none is ticked), the form shows the server's refusal of a backup like any other, the Upstreams page tells the two
+// roles apart (a group's backups on a line of their own, in the order they are asked, with a line that says when they are asked;
+// "backup of {group}" on the row of an upstream that is one), and both read in the pseudo locale and fit 360 px. The test server is the
+// real one; a refusal it would not give is a route's. Expects the admin 1-ui.spec.ts leaves; run alone, the first `beforeAll` makes it
+// (as 17-settings-ux.spec.ts does). What the file makes it removes again.
 import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import * as lib from '../../scripts/i18n-lib.mjs';
+import { DATA, PSEUDO, jsonStrings, makeCollides, makeRule, readPage } from './i18n-pseudo-rule';
 import { failOnPageErrors } from './page-errors';
 
 failOnPageErrors(test);
@@ -13,11 +17,18 @@ test.use({ viewport: { width: 1280, height: 900 } });
 
 const UI = resolve(import.meta.dirname, '../..');
 const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+const HELP: string[] = JSON.parse(readFileSync(join(UI, '../docs/help/topics.json'), 'utf8')).topics.flatMap((t: Record<string, unknown>) =>
+  Object.values(t).filter((v): v is string => typeof v === 'string'),
+);
+const MESSAGES: string[] = [...(lib.check(UI, { ratchets: false }).entries as Map<string, { english: string | string[] }>).values()].flatMap((e) => (Array.isArray(e.english) ? e.english : [e.english]));
+const collides = makeCollides(MESSAGES);
+const RULE = makeRule({ data: DATA, help: HELP, messages: MESSAGES });
 
-/** What the file makes: two upstreams that are no member of any group, and the groups its tests save. */
+/** What the file makes: two upstreams, groups that use them as backups (`pair` asks spare-b before spare-a), and the groups its tests save. */
 const SPARE = ['spare-a', 'spare-b'];
-const GROUPS = ['fresh', 'edit'];
+const GROUPS = ['pair', 'solo', 'fresh', 'edit'];
 const FIELD_HELP = 'Asked in the order you tick them, and only while every regular member is benched.';
+const HELP_LINE = 'A backup is asked only while every regular member is benched, in the order listed.';
 
 async function signIn(page: Page) {
   await page.goto('/');
@@ -68,6 +79,8 @@ test.beforeAll(async ({ browser }) => {
   const { context, page } = await admin(browser);
   await clean(page);
   for (const u of SPARE) await put(page, 'upstreams', u, { url: 'udp://127.0.0.1:9' });
+  await put(page, 'upstream-groups', 'pair', { members: ['router'], backup: ['spare-b', 'spare-a'] });
+  await put(page, 'upstream-groups', 'solo', { members: ['nowhere'], backup: ['spare-a'] });
   await context.close();
 });
 
@@ -157,6 +170,8 @@ test('ups_013 the backups ticked are sent in the order they were ticked, and the
     await form.getByRole('button', { name: 'Apply' }).click();
     await expect(form).toHaveCount(0);
     expect((await definition(page, 'fresh'))?.backup).toEqual(['spare-b', 'spare-a']);
+    // The row of the saved group lists them in that order.
+    await expect(entry(page, 'fresh').getByTestId('group-backup').locator('.chip')).toHaveText(['spare-b', 'spare-a']);
     // Opened again, the saved group has both ticked.
     await entry(page, 'fresh').getByRole('button', { name: 'Edit' }).click();
     const again = page.getByRole('dialog', { name: 'upstream group: fresh' });
@@ -214,7 +229,165 @@ test('ups_013 unticking every backup of a saved group stores it without the key'
     await form.getByRole('button', { name: 'Apply' }).click();
     await expect(form).toHaveCount(0);
     expect(await definition(page, 'edit')).not.toHaveProperty('backup');
+    await expect(entry(page, 'edit')).toBeVisible();
+    await expect(entry(page, 'edit').getByTestId('group-backup')).toHaveCount(0);
   } finally {
     await drop(page, 'upstream-groups', 'edit');
   }
 });
+
+// ---- the Upstreams page
+
+test("ups_013 the Upstreams page lists a group's backups on a line of their own, in the order they are asked, and says when they are asked", async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/upstreams');
+  const pair = entry(page, 'pair');
+  // The members read as they did.
+  await expect(pair).toContainText('failover: router');
+  await expect(pair.getByTestId('group-backup')).toContainText('Backup');
+  await expect(pair.getByTestId('group-backup').locator('.chip')).toHaveText(['spare-b', 'spare-a']);
+  await expect(entry(page, 'solo').getByTestId('group-backup').locator('.chip')).toHaveText(['spare-a']);
+  // A group with no backup has no such line.
+  await expect(entry(page, 'default')).toContainText('failover: nowhere');
+  await expect(entry(page, 'default').getByTestId('group-backup')).toHaveCount(0);
+  await expect(page.getByTestId('editor-upstream_group').getByText(HELP_LINE)).toBeVisible();
+});
+
+test('ups_013 an upstream that is a backup says so on its row, one that is not says nothing', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/upstreams');
+  const table = page.locator('section.card').first();
+  const row = (name: string) => table.getByRole('row').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
+  const chips = (name: string) => row(name).getByTestId('backup-of');
+  await expect(chips('spare-a')).toHaveCount(2);
+  expect((await chips('spare-a').allTextContents()).sort()).toEqual(['backup of pair', 'backup of solo']);
+  await expect(chips('spare-b')).toHaveText(['backup of pair']);
+  // Members only: nothing to say.
+  await expect(row('router')).toBeVisible();
+  await expect(chips('router')).toHaveCount(0);
+  await expect(row('nowhere')).toBeVisible();
+  await expect(chips('nowhere')).toHaveCount(0);
+  // A backup is no member: the Groups column of its row holds the chip and no group name.
+  await expect(row('spare-b').getByRole('cell').nth(1)).toHaveText('backup of pair');
+});
+
+// ---- the pseudo locale, and 360 px
+
+/** Every text the page shows that is English, with the data of the page (what it was sent) taken away. */
+async function watch(page: Page) {
+  const received = new Set<string>();
+  const sent: string[] = [];
+  const pending: Promise<void>[] = [];
+  const take = (body: string | null | undefined) => {
+    try {
+      if (body) jsonStrings(JSON.parse(body), received);
+    } catch {
+      // not JSON: nothing to take
+    }
+  };
+  page.on('request', (r) => {
+    sent.push(`${r.method()} ${r.url()} ${r.postData() ?? ''}`);
+    take(r.postData());
+  });
+  page.on('response', (r) => {
+    if (/json/.test(r.headers()['content-type'] ?? '')) pending.push(r.text().then(take, () => undefined));
+  });
+  return {
+    sent,
+    async leftovers(declared: string[] = []) {
+      await Promise.all(pending);
+      const { text, other, help, at } = await page.evaluate(readPage);
+      const own = [...declared, ...[...received].filter((v) => !collides(v))];
+      const places = new Map<string, string[]>();
+      for (const [s, place] of at) places.set(s, [...(places.get(s) ?? []), place]);
+      return RULE.found(text, other, own, help, places).map((s) => `${s} (${places.get(JSON.parse(s))?.slice(0, 3).join('; ') ?? '?'})`);
+    },
+  };
+}
+
+test('ups_013 pseudo locale leaves no literal text: groups with backups, the form and the server refusal', async ({ page }) => {
+  const seen = await watch(page);
+  await signIn(page);
+  // The summaries of the rows are built from the group's data by the page.
+  const declared = ['failover: router', 'failover: nowhere'];
+  for (const d of declared) expect(collides(d), `"${d}" is the English of a message`).toBeUndefined();
+  await page.goto('/?lang=en-XA#/upstreams');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en-XA');
+  await expect(entry(page, 'pair').getByTestId('group-backup')).toBeVisible();
+  await expect(page.getByTestId('backup-of').first()).toBeVisible();
+  expect(await seen.leftovers(declared), 'the page with groups that have backups').toEqual([]);
+  await page.route(
+    (url) => url.pathname.startsWith('/api/v1/upstream-groups/'),
+    (route) => route.fulfill({ status: 422, contentType: 'application/problem+json', body: JSON.stringify({ type: 'about:blank', title: 'Invalid configuration', status: 422, code: 'invalid_config', detail: 'upstream_group[0].backup[0]: upstream `spare-a` is already a member of this group' }) }),
+  );
+  await page.getByTestId('editor-upstream_group').locator('.head > button').click();
+  const form = page.getByRole('dialog');
+  // The names of the fields are in the pseudo locale: the members first, the backups second.
+  await expect(form.getByRole('group').nth(1).getByRole('checkbox').first()).toBeVisible();
+  await form.getByRole('textbox').first().fill('fresh');
+  await form.getByRole('group').nth(0).getByRole('checkbox').first().check();
+  await form.getByRole('group').nth(1).getByRole('checkbox').last().check();
+  expect(await seen.leftovers(declared), 'the form with the field and its line').toEqual([]);
+  await form.locator('button.primary').click();
+  await expect(form.getByRole('alert')).toBeVisible();
+  expect(await seen.leftovers(declared), 'the refusal on the form').toEqual([]);
+  // Nothing the page sent holds pseudo text.
+  expect(seen.sent.filter((s) => PSEUDO.test(s)), 'requests').toEqual([]);
+});
+
+/** How far the page reaches past the window at 360 px, and the first elements that stick out and are not inside a box that scrolls or clips. */
+const overflow = (page: Page) =>
+  page.evaluate(async () => {
+    await document.fonts.ready;
+    let last = -1;
+    let held = 0;
+    for (let frame = 0; frame < 120 && held < 6; frame++) {
+      await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      const now = document.documentElement.scrollWidth;
+      held = now === last ? held + 1 : 0;
+      last = now;
+    }
+    const w = document.documentElement.clientWidth;
+    const clipped = (e: Element) => {
+      for (let p = e.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        const o = getComputedStyle(p).overflowX;
+        if (o === 'auto' || o === 'scroll' || o === 'hidden' || o === 'clip') return true;
+      }
+      return false;
+    };
+    const wide: string[] = [];
+    for (const e of document.body.querySelectorAll('*')) {
+      const r = e.getBoundingClientRect();
+      if (r.width === 0 || r.right <= w + 1 || getComputedStyle(e).position === 'fixed' || clipped(e)) continue;
+      if (wide.length < 3) wide.push(`${e.localName}.${typeof e.className === 'string' ? e.className.trim().replace(/\s+/g, '.') : ''} ${Math.round(r.width)}px`);
+    }
+    return { over: document.documentElement.scrollWidth - w, wide };
+  });
+
+for (const [name, query] of [
+  ['English', ''],
+  ['pseudo locale', '?lang=en-XA'],
+] as const) {
+  test(`ups_013 the Upstreams page with backups, and the form with its field, fit 360 px (${name})`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await signIn(page);
+    await page.goto(`/${query}#/upstreams`);
+    await expect(entry(page, 'pair').getByTestId('group-backup')).toBeVisible();
+    await expect(page.getByTestId('backup-of').first()).toBeVisible();
+    const closed = await overflow(page);
+    expect(closed.wide, 'what sticks out of the page').toEqual([]);
+    expect(closed.over, 'the page reaches past the window').toBeLessThanOrEqual(0);
+    await page.getByTestId('editor-upstream_group').locator('.head > button').click();
+    const form = page.getByRole('dialog');
+    // The names of the fields are in the pseudo locale: the backups are the second group.
+    const field = form.getByRole('group').nth(1);
+    await expect(field.getByRole('checkbox').first()).toBeVisible();
+    await field.getByRole('checkbox').first().check();
+    // The form is its own scroll box: the field and its line stay inside the window.
+    const box = await field.boundingBox();
+    expect(box!.x + box!.width, 'the field stays inside the window').toBeLessThanOrEqual(360);
+    const open = await overflow(page);
+    expect(open.wide, 'what sticks out of the page, with the form open').toEqual([]);
+    expect(open.over, 'the page reaches past the window, with the form open').toBeLessThanOrEqual(0);
+  });
+}

@@ -67,6 +67,7 @@
     noun,
     fields,
     summary,
+    detail,
     onchanged,
     help,
     rowAction,
@@ -89,6 +90,8 @@
     noun: string;
     fields: Field[];
     summary: (def: Record<string, unknown>) => string;
+    /** More of an entry's row, under its summary (UPS-013: a group's backups). */
+    detail?: Snippet<[Record<string, unknown>]>;
     onchanged?: () => void;
     help?: string;
     /** A button on each row (T9.6: "Send test"); `run` returns what to show. */
@@ -364,7 +367,7 @@
                 {@const st = status?.(e)}
                 <tr data-testid="entry-row">
                   <td><strong translate="no">{e.name}</strong><span class="badge {cls}">{label}</span>{#if st}<span class="badge {st.cls}" data-testid="entry-status">{st.text}</span>{/if}</td>
-                  <td class="small muted">{e.definition ? summary(e.definition as Record<string, unknown>) : t('left out of the configuration')}</td>
+                  <td class="small muted">{e.definition ? summary(e.definition as Record<string, unknown>) : t('left out of the configuration')}{#if detail && e.definition}{@render detail(e.definition as Record<string, unknown>)}{/if}</td>
                   {#if writable}
                     <td class="actions">
                       {#if rowAction && e.source !== 'hidden'}
@@ -446,7 +449,7 @@
               <span class="multi" role="group" aria-label={f.label}>
                 {#each [...new Set([...(f.optionsFor?.(editing.values) ?? f.options ?? []), ...chosen])] as o (o)}
                   {@const arr = (editing.values[f.key] as string[] | undefined) ?? []}
-                  <label class="check"
+                  <label class="check" translate="no"
                     ><input
                       type="checkbox"
                       checked={arr.includes(o)}

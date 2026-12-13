@@ -136,6 +136,7 @@ Thank you to everyone who helps make TelltaleDNS better, whether by reporting wh
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/bazzly1"><img src="https://avatars.githubusercontent.com/u/26470557?v=4?s=100" width="100px;" alt="bazzly1"/><br /><sub><b>bazzly1</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/issues/181" title="Ideas, Planning, & Feedback">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/VNxDein"><img src="https://avatars.githubusercontent.com/u/162845632?v=4?s=100" width="100px;" alt="Dein"/><br /><sub><b>Dein</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/issues/192" title="Ideas, Planning, & Feedback">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/liru55"><img src="https://avatars.githubusercontent.com/u/123709459?v=4?s=100" width="100px;" alt="liru55"/><br /><sub><b>liru55</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/issues?q=author%3Aliru55" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/lyn1dev"><img src="https://avatars.githubusercontent.com/u/78355114?v=4?s=100" width="100px;" alt="lyn1"/><br /><sub><b>lyn1</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/pull/211" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

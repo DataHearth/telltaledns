@@ -34,7 +34,7 @@
   "alerts": [
     ["(off)","(выкл.)"],
     ["5 (servfail_rate) or 90 (disk_full)","5 (servfail_rate) или 90 (disk_full)"],
-    ["A chat's ID (a group's starts with -), or a public channel's @name. Add the bot to it first, or start a private chat with the bot.","ID чата (у группы он начинается с -) или @name публичного канала. Сначала добавьте в него бота или начните с ботом личный чат."],
+    ["A chat's ID (a group's starts with -), or a public channel's @name. Add the bot to it first, or start a private chat with the bot.","ID чата (у группы он начинается с -) или @name публичного канала. Сначала добавьте в него бота или начните личный чат с ботом."],
     ["A file on the node holding the access token. An administrator sets this. Use a file under /run/secrets, /etc/telltale-secrets or the data directory's secrets folder.","Файл на узле, содержащий токен доступа. Задаётся администратором. Используйте файл в /run/secrets, /etc/telltale-secrets или в папке secrets каталога данных."],
     ["A file on the node holding the password (a Gmail app password, for example). The password itself never goes through the UI. An administrator sets this. Use a file under /run/secrets, /etc/telltale-secrets or the data directory's secrets folder.","Файл на узле, содержащий пароль (например, пароль приложения Gmail). Сам пароль никогда не проходит через интерфейс. Задаётся администратором. Используйте файл в /run/secrets, /etc/telltale-secrets или в папке secrets каталога данных."],
     ["About","Описание"],
@@ -1733,7 +1733,7 @@
     ["Sign in","Войти"],
     ["Sign in with {name}","Войти через {name}"],
     ["Signing in…","Вход…"],
-    ["Taking you to {name} to sign in…","Переходим к {name} для входа…"],
+    ["Taking you to {name} to sign in…","Переход к {name} для входа…"],
     ["Use a recovery code instead","Вместо этого использовать код восстановления"],
     ["Use the app code instead","Вместо этого использовать код из приложения"],
     ["Username","Имя пользователя"],
@@ -2150,11 +2150,11 @@
     ["In maintenance","В обслуживании"],
     ["Left","Покинул"],
     ["Link problem","Проблема со связью"],
-    ["List {list} fails to download","Список {list} не удаётся скачать"],
+    ["List {list} fails to download","Не удаётся скачать список {list}"],
     ["No problem found on the nodes that answered ({missing} didn't)","На ответивших узлах проблем не найдено (не ответили: {missing})"],
-    ["No upstream of group {group} answers ({upstreams})","Ни один вышестоящий группы {group} не отвечает ({upstreams})"],
+    ["No upstream of group {group} answers ({upstreams})","Ни один вышестоящий сервер группы {group} не отвечает ({upstreams})"],
     ["Not answering","Не отвечает"],
-    ["Not heard from by any node","Не слышен ни одному узлу"],
+    ["Not heard from by any node","Ни один узел его не слышит"],
     ["Reachable","Доступен"],
     ["Restarted","Перезапущен"],
     ["Restarted after an unclean stop","Перезапущен после нештатной остановки"],
@@ -2173,7 +2173,7 @@
     ["witness","свидетель"],
     ["{node} hasn't been heard from for {age}","{node} не выходит на связь уже {age}"],
     ["{n} or more","{n} и более"],
-    ["{pct}% of the last {total} queries got SERVFAIL","{pct}% из последних {total} запросов получили SERVFAIL"],
+    ["{pct}% of the last {total} queries got SERVFAIL","{pct}% запросов из последних {total} получили SERVFAIL"],
     ["{what} (on {node})","{what} (на {node})"],
     ["≈ {n} ms","≈ {n} мс"],
     ["≈ {n} s","≈ {n} с"],
@@ -2205,7 +2205,7 @@
     ["Unknown","Неизвестно"],
     ["Upstreams","Вышестоящие серверы"],
     ["What changed","Что изменилось"],
-    ["answered without error","отвечено без ошибок"],
+    ["answered without error","ответов без ошибок"],
     ["answering","отвечают"],
     ["healthy","работают"],
     ["no queries in the last 5 minutes","нет запросов за последние 5 минут"],
@@ -2582,7 +2582,7 @@
     ["Against the previous period of the same length","В сравнении с предыдущим периодом той же длины"]
   ],
   "stateStrip": [
-    ["{name}: answering the whole range","{name}: отвечает весь интервал"]
+    ["{name}: answering the whole range","{name}: отвечает на протяжении всего интервала"]
   ],
   "stripAxis": [
     ["now","сейчас"]

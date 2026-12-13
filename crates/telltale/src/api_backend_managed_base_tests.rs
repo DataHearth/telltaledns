@@ -3365,6 +3365,129 @@ async fn clu_010_a_write_that_sets_backup_warns_while_a_member_runs_an_earlier_v
     assert_eq!(n.version(), before, "nothing was stored");
 }
 
+/// A config file with one alert destination, `hook`, for the rules the tests below write.
+const WITH_HOOK: &str = "[[alerts.destination]]\nname = \"hook\"\ntype = \"webhook\"\nurl = \"https://hooks.example.test/x\"\n";
+
+/// The dry run of the write of the alert rule `name` that watches `when`.
+fn dry_rule(name: &str, when: &str) -> ManagedWrite {
+    ManagedWrite {
+        kind: ManagedKind::AlertRule,
+        name: name.to_owned(),
+        body: Some(json!({ "when": when, "for_secs": 120, "to": ["hook"] })),
+        dry_run: true,
+        expect: None,
+        by: "tests".to_owned(),
+        simulate: None,
+        by_admin: true,
+    }
+}
+
+/// The warnings of `c` that say a kind of alert rule isn't known to a member.
+fn kind_warnings(c: &ConfigChange) -> Vec<String> {
+    c.warnings
+        .iter()
+        .filter(|w| w.contains("isn't known to"))
+        .cloned()
+        .collect()
+}
+
+/// REQ: OBS-010, CLU-010 (ADR-278) — the dry run of a write of an alert rule that watches
+/// `group_on_backup` or `upstream_group_down` carries a warning while a member of the cluster runs
+/// an earlier version, which refuses a shared configuration with a kind it doesn't know and keeps
+/// serving its last: it names that member and the kind, and says to remove the rule before a node is
+/// rolled back. The planning step reads the cluster this node holds, with a real member connected
+/// over the cluster protocol; the dry run stores nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clu_010_a_write_of_a_group_alert_rule_names_the_members_on_an_earlier_version() {
+    let (n, member) = Node::first_primary_with_member_on(config(WITH_HOOK), "0.1.0");
+    member.seen().await;
+    let before = n.version();
+    for kind in ["group_on_backup", "upstream_group_down"] {
+        let c = n
+            .api
+            .write_managed(dry_rule("backup-in-use", kind))
+            .await
+            .unwrap();
+        assert!(!c.applied, "a dry run");
+        let said = kind_warnings(&c);
+        assert_eq!(said.len(), 1, "{kind}: {:?}", c.warnings);
+        assert!(
+            said[0].starts_with(&format!("`{kind}` isn't known to")),
+            "{}",
+            said[0]
+        );
+        assert!(
+            said[0].contains(&member.node_id) && said[0].contains("(version 0.1.0)"),
+            "{}",
+            said[0]
+        );
+        assert!(
+            said[0].contains(
+                "remove the rule, and let the removal replicate, before a node is rolled back"
+            ),
+            "{}",
+            said[0]
+        );
+    }
+    assert_eq!(n.version(), before, "nothing was stored");
+}
+
+/// REQ: OBS-010, CLU-010 (ADR-278) — only the two group kinds warn: a rule of any other kind, a
+/// removal of a rule, and a write on a node that is in no cluster say nothing about versions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clu_010_only_a_group_alert_kind_warns() {
+    let file = format!(
+        "{WITH_HOOK}\n[[alerts.rule]]\nname = \"gone\"\nwhen = \"group_on_backup\"\nto = [\"hook\"]\n"
+    );
+    let (n, member) = Node::first_primary_with_member_on(config(&file), "0.1.0");
+    member.seen().await;
+    for kind in [
+        "upstream_down",
+        "node_down",
+        "list_failing",
+        "list_stale",
+        "anomaly",
+        "servfail_rate",
+        "update_available",
+        "sync_lag",
+        "new_device",
+        "disk_full",
+        "plan_pending",
+        "slo_burn",
+        "probe_failing",
+        "cert_expiring",
+        "maintenance",
+        "rollout_failed",
+        "cluster_pinned",
+        "chatty_loop",
+        "drill_report",
+    ] {
+        let c = n.api.write_managed(dry_rule("other", kind)).await.unwrap();
+        assert!(kind_warnings(&c).is_empty(), "{kind}: {:?}", c.warnings);
+    }
+    // Taking a rule of a group kind away (one of the file's) is not a write of a kind.
+    let mut remove = dry_rule("gone", "group_on_backup");
+    remove.body = None;
+    let c = n.api.write_managed(remove).await.unwrap();
+    assert!(kind_warnings(&c).is_empty(), "{:?}", c.warnings);
+    // The same write does warn, so the checks above could have failed.
+    let c = n
+        .api
+        .write_managed(dry_rule("group", "group_on_backup"))
+        .await
+        .unwrap();
+    assert_eq!(kind_warnings(&c).len(), 1, "{:?}", c.warnings);
+
+    // A node in no cluster has no member to name.
+    let alone = Node::standalone(config(WITH_HOOK));
+    let c = alone
+        .api
+        .write_managed(dry_rule("group", "upstream_group_down"))
+        .await
+        .unwrap();
+    assert!(kind_warnings(&c).is_empty(), "{:?}", c.warnings);
+}
+
 /// REQ: UPS-013, API-002 (ADR-264) — removing an upstream takes it out of every group's `backup`
 /// (stored first, like the members), and the members stay; a group it is the only member of still
 /// has to change first, whatever backups it has: a backup is never promoted to a member.

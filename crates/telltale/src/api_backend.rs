@@ -7109,6 +7109,18 @@ fn shares_backup(groups: &[telltale_config::UpstreamGroup], name: &str) -> bool 
         .any(|g| g.name.as_str() == name && !g.backup.is_empty() && !g.node_only)
 }
 
+/// REQ: OBS-010, CLU-010 (ADR-278) — the kind the alert rule `name` watches, when it is one an earlier
+/// version doesn't know (`group_on_backup`, `upstream_group_down`); `None` for every other kind and
+/// when there is no such rule.
+fn newer_alert_kind(rules: &[telltale_config::AlertRule], name: &str) -> Option<&'static str> {
+    use telltale_config::AlertWhen;
+    match rules.iter().find(|r| r.name.as_str() == name)?.when {
+        AlertWhen::GroupOnBackup => Some("group_on_backup"),
+        AlertWhen::UpstreamGroupDown => Some("upstream_group_down"),
+        _ => None,
+    }
+}
+
 /// What a change stores besides its own entry: (kind, name, body).
 type AlsoStored = Vec<(&'static str, String, Option<String>)>;
 
@@ -7844,6 +7856,17 @@ fn plan_override(
         && w.body.is_some()
         && let Some(n) =
             crate::site_scope::backup_warning(src, shares_backup(&merged.upstream_group, &name))
+    {
+        warnings.push(n);
+    }
+    // REQ: OBS-010, CLU-010 (ADR-278) — an alert rule that watches `group_on_backup` or
+    // `upstream_group_down` is refused by a member on an earlier version, which stops following the
+    // shared configuration (it keeps serving its last version): the write says which, whatever way it
+    // came, as a write that sets `backup` does.
+    if w.kind == ManagedKind::AlertRule
+        && w.body.is_some()
+        && let Some(n) =
+            crate::site_scope::alert_kind_warning(src, newer_alert_kind(&merged.alerts.rule, &name))
     {
         warnings.push(n);
     }

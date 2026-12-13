@@ -263,6 +263,15 @@ pub(crate) fn backup_warning(src: &crate::http::Sources, sets_backup: bool) -> O
     backup_warning_for(&cluster_members(src)?, crate::build_info::VERSION)
 }
 
+/// REQ: OBS-010, CLU-010 (ADR-278) — the warning a write of an alert rule that watches `kind` (one
+/// an earlier version doesn't know) gets while a member runs an earlier version, whatever way the
+/// write came (the web UI, the API, a plan made with the agent tools: they all end in the one
+/// planning step): it names them. `None` when `kind` is `None` (the rule watches a kind every
+/// version knows), or no member is on an earlier version, or this node isn't in a cluster.
+pub(crate) fn alert_kind_warning(src: &crate::http::Sources, kind: Option<&str>) -> Option<String> {
+    alert_kind_warning_for(&cluster_members(src)?, crate::build_info::VERSION, kind?)
+}
+
 /// `(label, version, witness)` of the cluster's members as this node sees them; `None` outside a
 /// cluster.
 fn cluster_members(src: &crate::http::Sources) -> Option<Vec<(String, String, bool)>> {
@@ -347,6 +356,23 @@ pub(crate) fn backup_warning_for(members: &[(String, String, bool)], ours: &str)
     (!refusing.is_empty()).then(|| {
         format!(
             "`backup` isn't known to {}: a node on an earlier version refuses the shared configuration that sets it, keeps serving its last version and takes none of the changes made after it (the Cluster page shows it behind); set it once every node runs this version, and remove it before a node is rolled back",
+            refusing.join(", ")
+        )
+    })
+}
+
+/// [`alert_kind_warning`] for these members (the same ones that refuse `nodes` and `backup`: the
+/// members on an earlier version than this node's, or whose version can't be compared with it; a
+/// witness holds no data and takes no alert rules).
+pub(crate) fn alert_kind_warning_for(
+    members: &[(String, String, bool)],
+    ours: &str,
+    kind: &str,
+) -> Option<String> {
+    let refusing = members_that_refuse_nodes(members, ours);
+    (!refusing.is_empty()).then(|| {
+        format!(
+            "`{kind}` isn't known to {}: a node on an earlier version refuses the shared configuration that has a rule of this kind, keeps serving its last version and takes none of the changes made after it (the Cluster page shows it behind); set it once every node runs this version, and remove the rule, and let the removal replicate, before a node is rolled back",
             refusing.join(", ")
         )
     })

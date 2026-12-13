@@ -74,6 +74,11 @@
   const names = $derived(upstreams.map((u) => u.name).filter((n) => !n.startsWith('forward:')));
   const groupFields = $derived<Field[]>([
     { key: 'members', label: t('Upstreams'), type: 'multi', options: names },
+    // REQ: UPS-013 (ADR-264, T44.2) — upstreams asked only while every regular member is benched, in the order they are ticked. The
+    // offer leaves out the draft's members; the server checks the rest and the form shows what it says.
+    { key: 'backup', label: t('Backup upstreams'), type: 'multi', omitEmpty: true,
+      optionsFor: (v) => names.filter((n) => !((v.members as string[] | undefined) ?? []).includes(n)),
+      help: t('Asked in the order you tick them, and only while every regular member is benched.') },
     { key: 'strategy', label: t('Strategy'), type: 'select', options: ['failover', 'round_robin', 'weighted', 'fastest', 'parallel'],
       help: t('failover: in order, the next on failure. fastest: the quickest lately. parallel: ask several, take the first answer.') },
   ]);

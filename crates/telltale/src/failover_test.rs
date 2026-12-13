@@ -44,6 +44,13 @@ pub(crate) const KIND: &str = "failover_test";
 
 /// A request older than this is dropped (the node that sent it gave up on it).
 const STALE_MS: u64 = 30_000;
+/// A request stamped more than this far ahead of this node's clock is refused like a stale one.
+const AHEAD_MS: u64 = 5_000;
+/// The longest actor name taken from a peer's call: the longest the API builds is `agent:` and an
+/// API token's name (up to 64), `(owner: ` and a user name (up to 64), and a client (up to 100).
+const ACTOR_MAX: usize = 250;
+/// The most of a peer's error text that goes into a `node_unreachable` detail.
+const ERROR_MAX: usize = 200;
 /// How long a start or an end waits for the node it is for.
 const WRITE_DEADLINE: Duration = Duration::from_secs(5);
 /// How long a read waits.
@@ -792,12 +799,17 @@ fn finish(
             (Some(r), Some(id)) if r.id != id => return None,
             _ => {}
         }
-        slot.take()?
+        let taken = slot.take()?;
+        // The group's deadline is cleared before the slot is released: a start that finds the slot
+        // free then finds no live deadline either, and a late store cannot clear the deadline of
+        // the test that started in between. (The window this closes is a few instructions long,
+        // so no test can hit it on purpose.) A run of probes only stored no deadline in the
+        // group, so it has none to end.
+        if !taken.probes_only {
+            taken.group.end_failover_test();
+        }
+        taken
     };
-    // A run of probes only stored no deadline in the group, so it has none to end.
-    if !r.probes_only {
-        r.group.end_failover_test();
-    }
     // The task that calls this one is not aborted: it still has the audit entry to write.
     if caller != Caller::Watcher
         && let Some(h) = &r.watch
@@ -1286,17 +1298,23 @@ pub(crate) async fn handle(
         if ephemeral {
             return Err("an ephemeral member can't change this node's state".into());
         }
-        if now_ms() > sent_ms.saturating_add(STALE_MS) {
+        let now = now_ms();
+        if now > sent_ms.saturating_add(STALE_MS) {
             return Err("the request is too old; the node that sent it gave up on it".into());
+        }
+        if sent_ms > now.saturating_add(AHEAD_MS) {
+            return Err("the request is stamped in the future".into());
         }
         Ok(())
     };
     match op {
         Op::Status => crate::forward::encode_answer(Ok::<_, Problem>(status(&src).await)),
-        Op::Start { write, sent_ms } => {
+        Op::Start { mut write, sent_ms } => {
             write_guard(sent_ms)?;
+            write.by = peer_text(&write.by, ACTOR_MAX);
             let via = via_label(&cluster, &peer);
-            let reason = write.reason.clone();
+            // What `apply` accepts is this text without its edges.
+            let reason = write.reason.trim().to_owned();
             let r = apply(Arc::clone(&src), write, Some(&via)).await;
             if let (Ok(res), Some(auth)) = (&r, src.auth.get())
                 && !res.dry_run
@@ -1312,6 +1330,7 @@ pub(crate) async fn handle(
         }
         Op::End { by, sent_ms } => {
             write_guard(sent_ms)?;
+            let by = peer_text(&by, ACTOR_MAX);
             let via = via_label(&cluster, &peer);
             let r = end_now(Arc::clone(&src), by, Some(&via)).await;
             if let (Ok(res), Some(auth)) = (&r, src.auth.get()) {
@@ -1343,8 +1362,25 @@ pub(crate) async fn apply(
     via: Option<&str>,
 ) -> Result<FailoverTestStart, Problem> {
     let for_secs = telltale_api::failover_test_api::check_secs(Some(w.for_secs))?;
+    // The reason a peer sends is checked like the API's: one line, at most 200 characters.
+    let reason = telltale_api::failover_test_api::check_reason(Some(w.reason.as_str()))?;
     let by = via.map_or_else(|| w.by.clone(), |v| format!("{} via {v}", w.by));
-    start_here(src, FailoverTestWrite { for_secs, by, ..w }).await
+    start_here(
+        src,
+        FailoverTestWrite {
+            for_secs,
+            reason,
+            by,
+            ..w
+        },
+    )
+    .await
+}
+
+/// Text a peer sent (an actor's name), as this node stores it: no control characters, at most `max`
+/// characters.
+fn peer_text(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 /// A request for a peer, over its cluster stream.
@@ -1372,7 +1408,9 @@ fn unreachable(label: &str, error: &str) -> Problem {
         if older {
             format!("{label} runs a version without the failover test")
         } else {
-            format!("{label} isn't reachable over the cluster channel: {error}")
+            // The peer's text, cut: what it says is its own.
+            let said: String = error.chars().take(ERROR_MAX).collect();
+            format!("{label} isn't reachable over the cluster channel: {said}")
         },
     )
     .hint(if older {

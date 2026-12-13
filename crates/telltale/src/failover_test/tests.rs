@@ -696,3 +696,207 @@ fn ups_014_an_older_peer_is_named_and_asked_to_upgrade() {
     );
     assert!(p.hint.as_deref().unwrap().contains("Cluster page"));
 }
+
+/// REQ: UPS-014 (ADR-277) — what a peer's failed call says is cut: a long error text goes into the
+/// `node_unreachable` detail as its first 200 characters.
+#[test]
+fn ups_014_a_peers_error_text_is_cut_in_the_detail() {
+    let p = unreachable("pi", &"y".repeat(500));
+    assert_eq!(p.code, Code::NodeUnreachable);
+    assert_eq!(
+        p.detail,
+        format!(
+            "pi isn't reachable over the cluster channel: {}",
+            "y".repeat(200)
+        )
+    );
+    let whole = "z".repeat(200);
+    assert_eq!(
+        unreachable("pi", &whole).detail,
+        format!("pi isn't reachable over the cluster channel: {whole}"),
+        "a text of 200 characters is kept whole"
+    );
+}
+
+// ---- What a peer's call may carry ----
+
+/// A cluster whose registry lists the member `replica-1`.
+fn cluster_with_a_replica() -> (Arc<Cluster>, tempfile::TempDir) {
+    use telltale_cluster::node::{Identity, NodeRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(
+        dir.path(),
+        "home",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let mut registry = id.registry();
+    registry.push(NodeRecord {
+        node_id: "replica-1".into(),
+        site: "replica-1".into(),
+        eligible: false,
+        advertise: Vec::new(),
+        joined: 1,
+        witness: false,
+        ephemeral: false,
+    });
+    id.save_registry(&registry).unwrap();
+    (Cluster::new(id, "0.1.0"), dir)
+}
+
+/// What the node answers the member `replica-1` when it sends `op`.
+async fn from_replica(f: &Fixture, cluster: &Arc<Cluster>, op: &Op) -> Result<Vec<u8>, String> {
+    handle(
+        Arc::clone(&f.src),
+        Arc::clone(cluster),
+        "replica-1".into(),
+        serde_json::to_vec(op).unwrap(),
+        false,
+    )
+    .await
+}
+
+fn start_op(w: FailoverTestWrite, sent_ms: u64) -> Op {
+    Op::Start { write: w, sent_ms }
+}
+
+/// REQ: UPS-014 (ADR-277) — the reason a peer sends is checked like the API's: one line of at most
+/// 200 characters, and a bad one is refused with the failover test's own code, starting nothing.
+/// A good one (200 characters, or with spaces around it) goes through.
+#[tokio::test]
+async fn ups_014_the_reason_a_peer_sends_is_checked_like_the_apis() {
+    let f = fixture(false);
+    let (cluster, _dir) = cluster_with_a_replica();
+    for bad in [
+        "x".repeat(300),
+        "x".repeat(201),
+        "do the backups\nanswer?".to_owned(),
+        "tab\there".to_owned(),
+    ] {
+        let mut w = write("default", 60, false);
+        w.reason = bad.clone();
+        let r = from_replica(&f, &cluster, &start_op(w, now_ms()))
+            .await
+            .unwrap_or_else(|e| panic!("{bad:?}: a call error {e}"));
+        let p = crate::forward::decode_answer::<FailoverTestStart>(&r)
+            .expect_err(&format!("{bad:?} was accepted"));
+        assert_eq!(
+            (p.code, p.status),
+            (Code::FailoverTestRequest, 422),
+            "{p:?}"
+        );
+        assert!(running(&f.src).is_none(), "a refusal starts nothing");
+        assert_eq!(counter(&f.src, "started"), 0);
+    }
+    // The longest allowed, as a dry run, and one with spaces around it, as a start.
+    let mut w = write("default", 60, true);
+    w.reason = "x".repeat(200);
+    let r = from_replica(&f, &cluster, &start_op(w, now_ms()))
+        .await
+        .unwrap();
+    assert!(
+        crate::forward::decode_answer::<FailoverTestStart>(&r)
+            .unwrap()
+            .dry_run
+    );
+    let mut w = write("default", 60, false);
+    w.reason = "  do the backups answer?  ".into();
+    let r = from_replica(&f, &cluster, &start_op(w, now_ms()))
+        .await
+        .unwrap();
+    let s = crate::forward::decode_answer::<FailoverTestStart>(&r).unwrap();
+    assert!(!s.id.is_empty(), "a good reason starts the test");
+    assert!(running(&f.src).is_some());
+}
+
+/// REQ: UPS-014 (ADR-277) — the actor's name a peer sends has no control characters and is cut to
+/// 250 characters (the longest the API builds) before it is stored in a test or its result; a
+/// short one is kept whole.
+#[tokio::test]
+async fn ups_014_the_actor_text_a_peer_sends_is_cut_before_it_is_stored() {
+    let f = fixture(false);
+    let (cluster, _dir) = cluster_with_a_replica();
+    let via = via_label(&cluster, "replica-1");
+    let mut w = write("default", 60, false);
+    w.by = format!("{}\n\u{1b}[2J{}", "x".repeat(300), "y".repeat(300));
+    let r = from_replica(&f, &cluster, &start_op(w, now_ms()))
+        .await
+        .unwrap();
+    crate::forward::decode_answer::<FailoverTestStart>(&r).unwrap();
+    let stored = status(&f.src).await.active.expect("a test runs").by;
+    assert_eq!(stored, format!("{} via {via}", "x".repeat(250)));
+    assert!(!stored.chars().any(char::is_control), "{stored:?}");
+    let ended = end_now(Arc::clone(&f.src), "vic".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(ended.by, stored, "the result keeps what was stored");
+
+    let mut w = write("default", 60, false);
+    w.by = "olga".into();
+    let r = from_replica(&f, &cluster, &start_op(w, now_ms()))
+        .await
+        .unwrap();
+    crate::forward::decode_answer::<FailoverTestStart>(&r).unwrap();
+    assert_eq!(
+        status(&f.src).await.active.expect("a test runs").by,
+        format!("olga via {via}")
+    );
+    // An end from a peer with a name of that size is taken as well.
+    let end = Op::End {
+        by: "q".repeat(500),
+        sent_ms: now_ms(),
+    };
+    let r = from_replica(&f, &cluster, &end).await.unwrap();
+    let ended = crate::forward::decode_answer::<FailoverTestResult>(&r).unwrap();
+    assert_eq!(ended.ended_by, "ended_early");
+}
+
+/// REQ: UPS-014 (ADR-277) — a call stamped more than 5 seconds ahead of the node's clock is refused
+/// like a stale one (a start and an end), and one stamped a second ahead is taken.
+#[tokio::test]
+async fn ups_014_a_call_stamped_in_the_future_is_refused_like_a_stale_one() {
+    let f = fixture(false);
+    let (cluster, _dir) = cluster_with_a_replica();
+    let hour = 3_600_000;
+    for op in [
+        start_op(write("default", 60, false), now_ms() + hour),
+        start_op(write("default", 60, true), now_ms() + hour),
+        Op::End {
+            by: "olga".into(),
+            sent_ms: now_ms() + hour,
+        },
+        Op::End {
+            by: "olga".into(),
+            sent_ms: u64::MAX,
+        },
+    ] {
+        let e = from_replica(&f, &cluster, &op)
+            .await
+            .expect_err("a call from the future was answered");
+        assert!(e.contains("future"), "{e}");
+    }
+    assert!(running(&f.src).is_none(), "a refusal starts nothing");
+    // A clock a little ahead is no reason to refuse.
+    let r = from_replica(
+        &f,
+        &cluster,
+        &start_op(write("default", 60, false), now_ms() + 1_000),
+    )
+    .await
+    .unwrap();
+    crate::forward::decode_answer::<FailoverTestStart>(&r).unwrap();
+    assert!(running(&f.src).is_some());
+    // A stale call is still refused as before.
+    let e = from_replica(
+        &f,
+        &cluster,
+        &Op::End {
+            by: "olga".into(),
+            sent_ms: now_ms() - 31_000,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("too old"), "{e}");
+}

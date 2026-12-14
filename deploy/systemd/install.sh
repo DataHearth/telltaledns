@@ -964,6 +964,8 @@ write_config() { # file
       fi
       echo
     }
+    # The suggested sets in presets/upstreams.toml (the web UI's "Suggested upstreams") are held equal
+    # to the choices below by the test ups_004_sets_equal_the_installer: change them together.
     case "$UPSTREAMS" in
       1) up cloudflare "tls://1.1.1.1:853" cloudflare-dns.com; up quad9 "tls://9.9.9.9:853" dns.quad9.net; M='"cloudflare", "quad9"' ;;
       2) up cloudflare "tls://1.1.1.1:853" cloudflare-dns.com; up cloudflare-2 "tls://1.0.0.1:853" cloudflare-dns.com; M='"cloudflare", "cloudflare-2"' ;;

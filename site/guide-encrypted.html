@@ -35,7 +35,7 @@
 <section id="choose">
   <h2>Choose your upstreams</h2>
   <p>Start from a preset instead of looking up addresses. The catalog covers every Pi-hole preset plus the common encrypted resolvers, and a nightly job checks that every entry still answers.</p>
-<pre><code>telltale presets list                                   # Cloudflare, Google, Quad9, AdGuard, Mullvad, Control D, NextDNS, AliDNS, DNSPod, DNS4EU, ...
+<pre><code>telltale presets list                                   # Cloudflare, Google, Quad9, AdGuard, Control D, NextDNS, AliDNS, DNSPod, DNS4EU, ...
 telltale presets show quad9 --proto tls,https --group default &gt;&gt; telltale.toml
 telltale presets show nextdns --param profile=abc123    # templated presets need your account ID</code></pre>
   <p><code>show</code> prints explicit <code>[[upstream]]</code> entries plus a <code>fastest</code> group. Your config always lists exactly what's used and never depends on the catalog.</p>

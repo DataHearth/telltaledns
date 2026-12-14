@@ -6265,3 +6265,34 @@ REQ: OPS-005, OPS-002, API-002, OBS-015.
 **Checks that pin the decision:** `ups_004_sets_equal_the_installer`, `ups_004_set_ids_are_unique_and_never_a_preset_id`, `ups_004_every_set_and_provider_entry_is_valid_config`, `ups_004_providers_omit_the_presets_that_need_an_id`, `ups_004_provider_entries_follow_expand`, `ups_004_the_suggested_upstreams_are_a_viewers_read_and_have_the_ui_shape`, `ups_004_an_agent_reads_the_suggested_upstreams_with_config_read`, `ups_004_the_backend_answers_with_the_catalog`, `ups_004_a_suggested_set_is_saved_by_the_calls_the_web_ui_makes`, `clu_002_federated_covers_every_backend_read`, `api_001_openapi_is_served_and_documents_every_route`.
 
 REQ: UPS-004, API-002, AGT-001, AGT-004, DOC-006.
+
+## ADR-282 — Retire the Mullvad preset, set and installer choice 5; the number 5 is not reused (Proposed)
+
+*The number ADR-282 is provisional: it may change when the work is merged with other batches.*
+
+**Context:** UPS-004, OPS-004, ADR-214, ADR-281. Mullvad announced that its public encrypted DNS service ends on 2 November 2026 (its help page for DNS over HTTPS and DNS over TLS and a post of 3 September 2026 say so). A probe on 14 December 2026 found TCP port 853 of `194.242.2.2` closed, while port 853 of a Quad9 address answered from the same machine, so the probe itself worked. The catalog listed two Mullvad presets (`mullvad`, `mullvad-adblock`), the guided installer offered it as choice 5 of its upstream menu, and ADR-281 made that choice a suggested set (`mullvad-tls`), so a person who picked any of them would get an upstream that does not answer. The installer's menu numbers stay as they are, because an answer stream fed with `--interactive` relies on them (ADR-214).
+
+**Decision:**
+- **The two presets, the set and choice 5 are removed.** `presets/upstreams.toml` has 23 presets (21 of them offer entries as providers; `nextdns` and `controld` need an ID) and seven sets. The English and Chinese messages `upstream_5` and the installer's `5)` arm of the config table are gone.
+- **The number 5 is not reused.** The menu lists 1, 2, 3, 4, 6, 7, 8 and 9; 6 to 9 keep their meaning. An answer of 5, also `05`, is refused like any other invalid answer: `choose` asks again with its usual wording, and after three tries keeps the default (1), so no empty group is written. `choose` takes an optional fifth argument that names the number; no new prompt or message is added.
+- **The checks follow.** The test `ups_004_sets_equal_the_installer` expects the menu `[1, 2, 3, 4, 6, 7, 9]` and seven sets; the counting tests say 21 providers; `guided-e2e.sh` keeps proving the numbers 6 to 9, checks 14 menu claims (seven choices, two languages) and that an answer of 5 is refused.
+- **Nothing else changes.** The guides and the specification no longer name a Mullvad choice. The catalog's schema gets no new key.
+
+**Alternatives considered:**
+- *Hide it only in the web UI, with a `retired` flag in the catalog:* the installer and `telltale presets list|show` would still offer it, and every reader of the catalog would have to learn the key. Rejected: a removed entry needs no flag.
+- *Keep it:* a ready choice that does not answer. Rejected.
+- *Renumber the menu so that 6 becomes 5:* an answer stream written for the old menu would pick another provider without a word. Rejected (ADR-214).
+- *Keep a line `5) no longer available` in the menu:* a dead line in two languages for every later reader. Rejected.
+- *A prompt of its own for an answer of 5:* new wording to translate and to keep. Rejected: the existing invalid-answer path says what is needed.
+
+**Consequences:**
+- An `--interactive` answer stream that answered 5 now takes the invalid-answer path: the question is asked again, so the stream is read one answer further along than it was written; the default (Cloudflare and Quad9, encrypted) is kept after three refusals. Such a stream is better rewritten with another number.
+- A config that already holds an upstream named `mullvad` is not touched: the installer and `telltale presets show` only write new entries, and nothing reads the catalog while the node runs.
+- ADR-281's counts (eight sets, 23 of 25 presets) are seven and 21 of 23 from here on; `GET /api/v1/presets/upstreams` answers seven sets and 21 providers.
+- The nightly online check of the catalog no longer asks those four endpoints.
+
+**Not done:** a notice on a node that still lists an upstream named `mullvad` (the upstream health already shows one that does not answer); a `retired` key in the catalog schema.
+
+**Checks that pin the decision:** `ups_004_sets_equal_the_installer`, `ups_004_providers_omit_the_presets_that_need_an_id`, `ups_004_provider_entries_follow_expand`, `ups_004_the_backend_answers_with_the_catalog`, and in `deploy/systemd/guided-e2e.sh` `ops_004_upstream_menu_numbers_are_stable`, `ops_004_retired_upstream_choice_is_refused` and `ops_004_menu_says_what_it_writes`.
+
+REQ: UPS-004, OPS-004.

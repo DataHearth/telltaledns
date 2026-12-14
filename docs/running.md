@@ -87,7 +87,7 @@ sudo -u telltale /usr/local/bin/telltale auth setup-token -c /etc/telltale/tellt
 ```
 **Guided setup.** Run in a terminal on a new machine, the installer asks one question first: press Enter for the recommended settings (the starter config: encrypted upstreams, one balanced blocklist, a 7-day query log), or choose **Walk me through the options**. Each step shows its default in `[brackets]`; Enter or `skip` keeps it:
 1. **Builds:** releases or edge.
-2. **Upstreams:** Cloudflare and Quad9 (encrypted, the default), one provider (Cloudflare, Quad9, Google, Mullvad, AdGuard), plain DNS for networks that block port 853, your own server, or Alibaba and Tencent together (AliDNS as plain DNS, which is how its provider documents the free service, and DNSPod encrypted; whichever is faster). Whichever you choose, each provider sees the names looked up through it, under its own terms, and the free public services have rate limits.
+2. **Upstreams:** Cloudflare and Quad9 (encrypted, the default), one provider (Cloudflare, Quad9, Google, AdGuard), plain DNS for networks that block port 853, your own server, or Alibaba and Tencent together (AliDNS as plain DNS, which is how its provider documents the free service, and DNSPod encrypted; whichever is faster). Whichever you choose, each provider sees the names looked up through it, under its own terms, and the free public services have rate limits.
 3. **Starting blocklists:** one or more of HaGeZi Pro (the default), Light, Pro++, Threat Intelligence, Steven Black's hosts, and OISD small, or none (add lists later on the Lists page).
 4. **Where DNS listens:** every address, or one.
 5. **systemd-resolved:** turn its stub listener off if it holds port 53.
@@ -472,7 +472,7 @@ Common causes and fixes:
 ## Upstream presets
 Instead of looking up addresses, start from a preset:
 ```sh
-telltale presets list                                   # Cloudflare, Google, Quad9, AdGuard, Mullvad, Control D, NextDNS, AliDNS, DNSPod, DNS4EU, ...
+telltale presets list                                   # Cloudflare, Google, Quad9, AdGuard, Control D, NextDNS, AliDNS, DNSPod, DNS4EU, ...
 telltale presets show quad9 --proto tls,https --group default >> telltale.toml
 telltale presets show nextdns --param profile=abc123    # templated presets need your account ID
 ```

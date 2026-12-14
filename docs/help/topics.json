@@ -318,7 +318,7 @@
       "summary": "The choices the guided installer offers, and the public resolvers of the built-in catalog, saved as ordinary upstream servers in one step, and put in the default group if you want.",
       "when": "You want encrypted upstreams without typing their addresses, or you set this node up by hand and want what the installer would have chosen.",
       "example": "Choose the installer's Cloudflare and Quad9 over TLS, read the preview and press Add: two upstream servers are saved and become members of the default group.",
-      "caution": "The preview says what a save does. New: the server is added. Already there: the same address is stored under some name, so nothing is added and the group uses that name. Changes: a server of that name is stored with another address, and saving replaces it. The servers are saved one after another, then the group; if a step fails, the ones before it stay saved, the page says which were not, and you press Add again. What is saved are ordinary entries: nothing refers back to the catalog. Plain DNS is not encrypted. Every server you add sees the names you look up. NextDNS and Control D need an ID of your own, so add them by hand.",
+      "caution": "Changes: a server of that name has another address, and saving replaces the whole server, so it keeps none of its other settings. Servers are saved one after another, then the group; if one fails, the earlier ones stay saved and you press Add again. Plain DNS is not encrypted. NextDNS and Control D need an ID of your own: add them by hand.",
       "diagram": "upstream",
       "docs": "upstream-presets"
     },

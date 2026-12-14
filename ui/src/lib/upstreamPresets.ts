@@ -4,8 +4,9 @@
 import type { S } from './api';
 
 export type Entry = S['UpstreamPresetEntry'];
-/** `there`: the same address (and TLS name) is stored, under `name`; `changes`: `name` is stored with another address (`old`). */
-export type Row = { entry: Entry; state: 'new' | 'there' | 'changes'; name: string; old?: { url: string; tls: string } };
+/** `there`: the same address (and TLS name) is stored, under `name`; `changes`: `name` is stored with another address (`old`; `more`: it also has
+ * settings of its own, which a save replaces with the defaults, as saving an entry replaces the whole server). */
+export type Row = { entry: Entry; state: 'new' | 'there' | 'changes'; name: string; old?: { url: string; tls: string; more: boolean } };
 export type GroupMode = 'add' | 'replace' | 'create' | 'none';
 /** Why a group cannot be saved as chosen: `fanout` (a parallel group with fewer members than its fanout), `backup` (a member that is also a backup). */
 export type Blocked = { kind: 'fanout'; have: number; need: number } | { kind: 'backup'; names: string[] };
@@ -33,18 +34,27 @@ const same = (a: { url: string; tls: string }, b: { url: string; tls: string }) 
 
 const definitionOf = (e: S['ConfigEntry']) => (e.definition ?? undefined) as Record<string, unknown> | undefined;
 
+// REQ: UPS-004 (ADR-281) — what the server writes for a stored upstream even when nobody set it (the values `telltale-config` gives a new one):
+// a setting equal to these, or empty, is nothing the person chose, so a replaced server that has no other is not said to lose any.
+const UNSET: Record<string, unknown> = { weight: 1, timeout_ms: 400, http_version: 'auto', pool_size: 4, idle_timeout_ms: 30000, loop_tag: true, max_backoff_secs: 300 };
+const AS_ENTRY = new Set(['name', 'url', 'tls_server_name', 'bootstrap']);
+const isUnset = (key: string, v: unknown) =>
+  v === null || v === undefined || v === false || v === '' || (Array.isArray(v) && v.length === 0) || (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) || UNSET[key] === v;
+/** Does a stored upstream carry a setting that a suggested entry (an address, a TLS name and bootstrap servers) does not give it? */
+export const hasOtherSettings = (d: Record<string, unknown>) => Object.entries(d).some(([k, v]) => !AS_ENTRY.has(k) && !isUnset(k, v));
+
 /** Each entry against the stored upstreams (an entry the files define and an override hides has no definition: it is not there). */
 export function rowsFor(entries: Entry[], stored: S['ConfigEntry'][]): Row[] {
   const have = stored.flatMap((e) => {
     const d = definitionOf(e);
-    return d ? [{ name: e.name, url: String(d.url ?? ''), tls: String(d.tls_server_name ?? '') }] : [];
+    return d ? [{ name: e.name, url: String(d.url ?? ''), tls: String(d.tls_server_name ?? ''), more: hasOtherSettings(d) }] : [];
   });
   return entries.map((entry) => {
     const want = { url: entry.url, tls: entry.tls_server_name ?? '' };
     const there = have.find((h) => same(h, want));
     if (there) return { entry, state: 'there', name: there.name };
     const taken = have.find((h) => h.name === entry.name);
-    if (taken) return { entry, state: 'changes', name: entry.name, old: { url: taken.url, tls: taken.tls } };
+    if (taken) return { entry, state: 'changes', name: entry.name, old: { url: taken.url, tls: taken.tls, more: taken.more } };
     return { entry, state: 'new', name: entry.name };
   });
 }

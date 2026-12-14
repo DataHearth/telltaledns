@@ -2,7 +2,7 @@
   // REQ: UPS-004 (ADR-281) — the "Suggested upstreams" tab of the Upstream servers card: the installer's choices and the catalog's
   // providers, previewed against what is stored and saved as explicit entries with the existing change routes (each upstream, then
   // the group), every call with `If-Match`. The preview is worked out here (`lib/upstreamPresets.ts`); the server checks each write.
-  import { api, type S } from '../api';
+  import { api, ApiError, type S } from '../api';
   import { num } from '../format';
   import { can } from '../session.svelte';
   import { GROUP, groupOf, groupPlan, rowsFor, upstreamBody, type GroupMode } from '../upstreamPresets';
@@ -92,6 +92,9 @@
   const toSave = $derived(rows.filter((r) => r.state !== 'there'));
   const groupSaves = $derived(mode !== 'none' && !!plan?.changed);
   const canSave = $derived(!!stored && !busy && !plan?.blocked && (toSave.length > 0 || groupSaves));
+  // A refusal because the configuration moved (412): the page says what was not saved and has read the preview again; the server's hint
+  // (re-read the clients and retry with If-Match) speaks to a program, so only its message is shown (as the settings import does).
+  const shownError = $derived(saveError instanceof ApiError && saveError.status === 412 ? new Error(saveError.message) : saveError);
 
   const protocolText = (p: string) => (p === 'tls' ? t('DNS over TLS') : p === 'https' ? t('DNS over HTTPS') : p === 'udp' ? t('Plain DNS (not encrypted)') : p);
   const hostOf = (url: string) => {
@@ -108,37 +111,54 @@
     busy = true;
     saveError = null;
     outcome = null;
-    const names = toSave.map((r) => r.name);
+    // The choice as it is when Add is pressed: the drawer cannot be closed or changed while the save runs (and it is not looked at again after
+    // an await), so the group is written for the servers that were saved, whatever the page shows meanwhile.
+    const R = rows;
+    const M = mode;
+    const S = createdAs;
+    const G = groupSaves;
+    const todo = toSave;
+    const names = todo.map((r) => r.name);
     const saved: string[] = [];
     const git: string[] = [];
     let group = false;
     let version = stored.version;
+    let failure: unknown = null;
+    let failed = false;
     try {
-      for (const r of toSave) {
+      for (const r of todo) {
         const c = await api.putEntry('upstreams', r.name, upstreamBody(r.entry), false, undefined, version);
         version = c.configVersion;
         saved.push(r.name);
         if (c.keepInGit) git.push(c.keepInGit);
       }
-      if (groupSaves) {
+      if (G) {
         // The group as it is after the upstreams: one changed meanwhile is a refusal below (its version moved), never overwritten.
-        const now = groupPlan(rows, mode, groupOf((await api.configEntries('upstream_group')).items), createdAs);
+        const now = groupPlan(R, M, groupOf((await api.configEntries('upstream_group')).items), S);
         const c = await api.putEntry('upstream-groups', GROUP, now.body, false, undefined, version);
         group = true;
         if (c.keepInGit) git.push(c.keepInGit);
       }
-      outcome = { saved, group, rest: [], groupLeft: false, failed: false, git: git.join('\n') };
     } catch (e) {
-      saveError = e;
-      outcome = { saved, group, rest: names.filter((n) => !saved.includes(n)), groupLeft: groupSaves && !group, failed: true, git: git.join('\n') };
+      failure = e;
+      failed = true;
+    }
+    try {
+      if (saved.length || group) onsaved();
+      // The preview again, from what is stored now: what was saved reads "Already there", and the next try is made on the new version.
+      await read();
     } finally {
+      // What the save did is said once the preview shows it, and the drawer is free again from that moment.
+      saveError = failure;
+      outcome = failed
+        ? { saved, group, rest: names.filter((n) => !saved.includes(n)), groupLeft: G && !group, failed: true, git: git.join('\n') }
+        : { saved, group, rest: [], groupLeft: false, failed: false, git: git.join('\n') };
       busy = false;
     }
-    if (saved.length || group) onsaved();
-    // The preview again, from what is stored now: what was saved reads "Already there", and the next try is made on the new version.
-    await read();
   }
 </script>
+
+{#snippet target(e: S['UpstreamPresetEntry'])}{e.url}{#if e.tls_server_name}<span class="muted sni">({e.tls_server_name})</span>{/if}{/snippet}
 
 <ErrorNote error={loadError} />
 {#if catalog}
@@ -178,10 +198,11 @@
 {/if}
 
 {#if chosen}
-  <Drawer title={chosen.title} onclose={() => (chosen = null)}>
+  <!-- The title of a set is the installer's English text, whatever the page's language; a save in progress is not interrupted. -->
+  <Drawer title={chosen.title} titleLang={chosen.strategy === null ? undefined : 'en'} onclose={() => { if (!busy) chosen = null; }}>
     <div class="form" data-testid="suggested-drawer" aria-busy={busy}>
       {#if chosen.strategy === null}
-        <fieldset class="choices" data-testid="suggested-protocol">
+        <fieldset class="choices" data-testid="suggested-protocol" disabled={busy}>
           <legend>{t('Protocol')}</legend>
           {#each chosen.choices as c (c.protocol)}
             <label><input type="radio" name="up-protocol" value={c.protocol} bind:group={protocol} onchange={fresh} /> {protocolText(c.protocol)}</label>
@@ -190,7 +211,7 @@
       {/if}
       <ErrorNote error={readError} />
       {#if stored}
-        <fieldset class="choices" data-testid="suggested-group-choice">
+        <fieldset class="choices" data-testid="suggested-group-choice" disabled={busy}>
           <legend>{t('Use them in')}</legend>
           {#if def}
             <label><input type="radio" name="up-group" checked={mode === 'add'} onchange={() => pick('add')} /> {t('Add to the members of {group}', { group: GROUP })}</label>
@@ -200,7 +221,7 @@
           {/if}
           <label><input type="radio" name="up-group" checked={mode === 'none'} onchange={() => pick('none')} /> {t('No group')}</label>
         </fieldset>
-        <ul class="rows" data-testid="suggested-preview">
+        <ul class="rows" role="list" data-testid="suggested-preview">
           {#each rows as r (r.entry.name)}
             <li data-testid="suggested-row" data-state={r.state}>
               <div>
@@ -209,9 +230,11 @@
                 {:else if r.state === 'there'}<span class="badge" data-testid="suggested-chip">{t('Already there')}</span>
                 {:else}<span class="badge warn" data-testid="suggested-chip">{t('Changes {name}', { name: r.name })}</span>{/if}
               </div>
+              <!-- A server that changes: the address it has (deleted text) and the one it gets (inserted text), which a screen reader announces as such. -->
               <code class="small address" translate="no">
-                {#if r.old}<span class="old" data-testid="suggested-old">{r.old.url}{r.old.tls ? ` (${r.old.tls})` : ''}</span><span class="then" aria-hidden="true">→</span>{/if}{r.entry.url}{#if r.entry.tls_server_name}<span class="muted sni">({r.entry.tls_server_name})</span>{/if}
+                {#if r.old}<del data-testid="suggested-old">{r.old.url}{r.old.tls ? ` (${r.old.tls})` : ''}</del><span class="then" aria-hidden="true">→</span><ins>{@render target(r.entry)}</ins>{:else}{@render target(r.entry)}{/if}
               </code>
+              {#if r.old?.more}<p class="small muted replaced" data-testid="suggested-replaces">{t('Its other settings, such as the timeout or the proxy, are replaced too.')}</p>{/if}
             </li>
           {/each}
         </ul>
@@ -223,7 +246,7 @@
         {#if plan?.blocked}
           <p class="notice bad small" data-testid="suggested-blocked">
             {#if plan.blocked.kind === 'fanout'}
-              {t('The group {group} has strategy parallel and asks {need} members at once, but would be left with {have}.', { group: GROUP, need: num(plan.blocked.need), have: num(plan.blocked.have) })}
+              {t('Group {group} (parallel): members needed {need}, left {have}.', { group: GROUP, need: num(plan.blocked.need), have: num(plan.blocked.have) })}
             {:else}
               {t('A backup of the group {group} cannot also be a member: {names}.', { group: GROUP, names: plan.blocked.names.join(', ') })}
             {/if}
@@ -236,7 +259,7 @@
           </p>
         {/if}
       </div>
-      <ErrorNote error={saveError} />
+      <ErrorNote error={shownError} />
       {#if outcome?.git}<KeepInGit toml={outcome.git} />{/if}
       <div class="row"><button type="button" class="primary" disabled={!canSave} onclick={save}>{t('Add')}</button></div>
     </div>
@@ -313,8 +336,13 @@
   .address {
     overflow-wrap: anywhere;
   }
-  .old {
-    text-decoration: line-through;
+  /* the address a changed server has (<del>, struck through by default) and the one it gets (<ins>, underlined by default: not here) */
+  ins {
+    text-decoration: none;
+  }
+  .replaced {
+    flex-basis: 100%;
+    margin: 0;
   }
   .then {
     margin-inline: 0.6ch;

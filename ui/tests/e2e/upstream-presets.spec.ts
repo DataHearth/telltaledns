@@ -245,7 +245,7 @@ test('ups_004 a parallel group that would have too few members, and a backup tha
   await choose(panel, 'suggested-set', 'Gamma alone');
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('radio', { name: 'Replace the members of default' }).check();
-  await expect(page.getByTestId('suggested-blocked')).toHaveText('The group default has strategy parallel and asks 3 members at once, but would be left with 1.');
+  await expect(page.getByTestId('suggested-blocked')).toHaveText('Group default (parallel): members needed 3, left 1.');
   await expect(addButton(page)).toBeDisabled();
   // Added to the two members it is enough.
   await dialog.getByRole('radio', { name: 'Add to the members of default' }).check();

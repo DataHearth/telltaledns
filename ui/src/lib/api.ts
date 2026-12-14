@@ -124,7 +124,7 @@ async function manifestOf(archive: Blob): Promise<SupportManifest> {
 }
 
 /** A request whose answer is a file: the response, once it is known to be a success. */
-async function callFile(method: string, path: string, body: unknown): Promise<Response> {
+async function callFile(method: string, path: string, body: unknown, opts: { cache?: RequestCache } = {}): Promise<Response> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (method !== 'GET' && csrf) headers['x-csrf-token'] = csrf;
   let res: Response;
@@ -133,6 +133,7 @@ async function callFile(method: string, path: string, body: unknown): Promise<Re
       method,
       headers,
       credentials: 'same-origin',
+      cache: opts.cache,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -146,7 +147,10 @@ async function callFile(method: string, path: string, body: unknown): Promise<Re
     } catch {
       // Not problem+json: the status text will do.
     }
-    throw new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText) });
+    const err = new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText) });
+    // As `call` does: a session that is gone signs the page out (REQ: UPS-004, a read of the configuration version that finds it so).
+    if (res.status === 401 && err.code === 'unauthorized' && !path.startsWith('/auth/')) onSignedOut?.();
+    throw err;
   }
   return res;
 }
@@ -413,7 +417,11 @@ export const api = {
     }),
   // REQ: UPS-004 (ADR-281) — the configuration version now (the ETag of a small read): the `If-Match` of the first change of a saved sequence.
   configVersion: async () => {
-    const version = /^(?:W\/)?"?(\d+)"?$/.exec((await callFile('GET', '/rules', undefined)).headers.get('etag') ?? '')?.[1];
+    const res = await callFile('GET', '/rules', undefined, { cache: 'no-store' });
+    const etag = res.headers.get('etag') ?? '';
+    // Only the header is wanted: the list in the body (every quick rule) is not read, so the connection is let go.
+    void res.body?.cancel().catch(() => undefined);
+    const version = /^(?:W\/)?"?(\d+)"?$/.exec(etag)?.[1];
     // An answer without a version cannot be written on: said as the other failure to read (no new message for a case a server never has).
     if (version === undefined) throw new ApiError({ status: 0, code: 'unavailable', detail: t('cannot reach the server') });
     return Number(version);

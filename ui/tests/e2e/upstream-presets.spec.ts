@@ -45,15 +45,26 @@ type World = {
   upstreams: Record<string, Def>;
   groups: Record<string, Def>;
   puts: Put[];
+  /** Reads of `/upstreams` and of `/stats/latency`: the page's own poll asks for both at once, a reload after a save asks only for the first. */
   upstreamReads: number;
-  /** An upstream whose save is refused (422). */
+  latencyReads: number;
+  /** An upstream or group whose save is refused (422). */
   refuse: string | null;
+  /** The writes and the reads of the group, in the order they were made ("PUT /upstreams/alpha", "GET group"). */
+  log: string[];
+  /** A write (by its path) that is answered with this instead of being stored, or with `'network'`: the connection fails. */
+  fail: Record<string, ReturnType<typeof problem> | 'network'>;
+  /** A write (by its path) that waits for `open` before it is answered: a save that is still running. */
+  gate: { path: string; open: Promise<void> } | null;
 };
 const world = (o: Partial<World> = {}): World => ({
-  role: 'operator', authority: 'api', version: 7, upstreams: {}, groups: { default: { members: ['a', 'b'], strategy: 'failover' } }, puts: [], upstreamReads: 0, refuse: null, ...o,
+  role: 'operator', authority: 'api', version: 7, upstreams: {}, groups: { default: { members: ['a', 'b'], strategy: 'failover' } }, puts: [], upstreamReads: 0, latencyReads: 0,
+  refuse: null, log: [], fail: {}, gate: null, ...o,
 });
 
-const problem = (status: number, code: string, detail: string) => ({ status, json: { type: 'about:blank', title: detail, status, code, detail } });
+const problem = (status: number, code: string, detail: string, hint?: string) => ({ status, json: { type: 'about:blank', title: detail, status, code, detail, ...(hint ? { hint } : {}) } });
+/** What the server says when the configuration moved (the text of its 412), hint included: the page leaves the hint out. */
+const HINT = 'Re-read the clients (GET /api/v1/clients returns the version as ETag) and retry with If-Match.';
 
 async function serve(page: Page, w: World) {
   await page.route('**/api/v1/**', async (route) => {
@@ -68,6 +79,7 @@ async function serve(page: Page, w: World) {
     // Any read that carries the version as its ETag.
     if (path === '/rules') return route.fulfill({ json: { items: [] }, headers: { etag: `"${w.version}"` } });
     if (path === '/config/entries') {
+      if (kind === 'upstream_group') w.log.push('GET group');
       const of = kind === 'upstream' ? w.upstreams : kind === 'upstream_group' ? w.groups : {};
       return route.fulfill({ json: { items: Object.entries(of).map(([name, definition]) => ({ kind, name, source: 'added', definition })) } });
     }
@@ -75,13 +87,19 @@ async function serve(page: Page, w: World) {
       w.upstreamReads++;
       return route.fulfill({ json: { items: [] } });
     }
+    if (path === '/stats/latency') w.latencyReads++;
     const put = /^\/(upstreams|upstream-groups)\/([^/]+)$/.exec(path);
     if (put && req.method() === 'PUT') {
       const name = decodeURIComponent(put[2]);
       const ifMatch = req.headers()['if-match'];
       w.puts.push({ path, ifMatch, body: req.postDataJSON() });
+      w.log.push(`PUT ${path}`);
+      if (w.gate?.path === path) await w.gate.open;
+      const failure = w.fail[path];
+      if (failure === 'network') return route.abort('failed');
+      if (failure) return route.fulfill(failure);
       // What the server does: a write on a version that is not the current one is refused and stores nothing.
-      if (ifMatch !== `"${w.version}"`) return route.fulfill(problem(412, 'version_conflict', `the configuration is at version ${w.version}, not ${ifMatch}`));
+      if (ifMatch !== `"${w.version}"`) return route.fulfill(problem(412, 'version_conflict', `the configuration is now at version ${w.version}`, HINT));
       if (name === w.refuse) return route.fulfill(problem(422, 'invalid_config', `${name}: the address is refused`));
       (put[1] === 'upstreams' ? w.upstreams : w.groups)[name] = req.postDataJSON();
       w.version++;
@@ -137,7 +155,10 @@ test('ups_004 choosing a set previews its exact entries and the group, and savin
   await expect(dialog.getByRole('group', { name: 'Use them in' })).toBeVisible();
   expect(w.puts).toEqual([]);
 
-  const listed = w.upstreamReads;
+  // The page's own poll asks for `/upstreams` and `/stats/latency` together every 10 s; only `reload()` after a save asks for the first alone.
+  const reloads = () => w.upstreamReads - w.latencyReads;
+  const before = reloads();
+  w.log.length = 0;
   await addButton(page).click();
   await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
   // Each call is made on the version the answer before it gave; the group keeps its other keys, and no name travels in a body.
@@ -146,8 +167,10 @@ test('ups_004 choosing a set previews its exact entries and the group, and savin
     { path: '/upstreams/beta', ifMatch: '"8"', body: { url: 'tls://192.0.2.2:853', tls_server_name: 'beta.example' } },
     { path: '/upstream-groups/default', ifMatch: '"9"', body: { members: ['a', 'b', 'alpha', 'beta'], strategy: 'failover', backup: ['keep'], parallel_fanout: 3, node_only: false } },
   ]);
-  // The page reads its servers again, the preview now reads from what is stored, and there is nothing left to add.
-  expect(w.upstreamReads).toBeGreaterThan(listed);
+  // The group is read again after the upstreams and before it is written.
+  expect(w.log.slice(0, 4)).toEqual(['PUT /upstreams/alpha', 'PUT /upstreams/beta', 'GET group', 'PUT /upstream-groups/default']);
+  // The page reads its servers again (not the poll: that one reads the latency too), the preview now reads from what is stored, and there is nothing left to add.
+  await expect.poll(reloads).toBeGreaterThan(before);
   await expect(row(page, 'alpha').getByTestId('suggested-chip')).toHaveText('Already there');
   await expect(addButton(page)).toBeDisabled();
   await page.keyboard.press('Escape');
@@ -186,7 +209,11 @@ test('ups_004 a configuration that moved since the preview is refused on the fir
   w.version = 12;
   await addButton(page).click();
   await expect(page.getByTestId('suggested-partial')).toHaveText('Not saved: alpha, beta, the group default.');
-  await expect(page.getByRole('alert')).toContainText('the configuration is at version 12');
+  await expect(page.getByRole('alert')).toContainText('the configuration is now at version 12');
+  // The server's hint (written for a program: "retry with If-Match") is not shown: the page says what was not saved and has read the preview again.
+  await expect(page.getByRole('alert')).not.toContainText('If-Match');
+  await expect(page.getByRole('alert')).not.toContainText('Re-read the clients');
+  await expect(page.locator('body')).not.toContainText(HINT);
   expect(w.puts).toEqual([{ path: '/upstreams/alpha', ifMatch: '"7"', body: { url: 'tls://192.0.2.1:853', tls_server_name: 'alpha.example' } }]);
   expect(w.upstreams).toEqual({});
   // The preview was read again, so the next try is made on the version now current.
@@ -203,8 +230,8 @@ test('ups_004 a server that is already there, under any name and with its defaul
       'main-one': { url: 'tls://192.0.2.1', tls_server_name: 'ALPHA.example' },
       beta: { url: 'tls://192.0.2.2:853', tls_server_name: 'beta.example' },
       gamma: { url: 'udp://192.0.2.3:53' },
-      // The same address, but another TLS name: not the same server.
-      other: { url: 'tls://192.0.2.9', tls_server_name: 'other.example' },
+      // Alpha's address with another TLS name: not the same server (the group takes `main-one`, which is).
+      other: { url: 'tls://192.0.2.1', tls_server_name: 'other.example' },
     },
   });
   await serve(page, w);
@@ -303,6 +330,189 @@ test('ups_004 a provider offers the protocols it has, encrypted first, and plain
   await epsilon.getByRole('radio', { name: 'No group' }).check();
   await addButton(page).click();
   await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: epsilon-udp-1, epsilon-udp-2.');
+});
+
+test('ups_004 the same address with another TLS name is not the same server: the set reads New and the stored server is left alone', async ({ page }) => {
+  const w = world({ upstreams: { other: { url: 'tls://192.0.2.1', tls_server_name: 'other.example' } } });
+  await serve(page, w);
+  const panel = await openTab(page);
+  await choose(panel, 'suggested-set', 'Alpha and Beta');
+  await expect(row(page, 'alpha').getByTestId('suggested-chip')).toHaveText('New');
+  await expect(row(page, 'beta').getByTestId('suggested-chip')).toHaveText('New');
+  await expect(page.getByTestId('suggested-group')).toHaveText('default failover: a, b, alpha, beta');
+  await addButton(page).click();
+  await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
+  expect(w.upstreams.other).toEqual({ url: 'tls://192.0.2.1', tls_server_name: 'other.example' });
+  expect(w.upstreams.alpha).toEqual({ url: 'tls://192.0.2.1:853', tls_server_name: 'alpha.example' });
+});
+
+test('ups_004 a failure on the group names the servers that were saved and the group as not saved, and adding again writes the group', async ({ page }) => {
+  const w = world({ refuse: 'default' });
+  await serve(page, w);
+  const panel = await openTab(page);
+  await choose(panel, 'suggested-set', 'Alpha and Beta');
+  await addButton(page).click();
+  await expect(page.getByTestId('suggested-partial')).toHaveText('Saved: alpha, beta. Not saved: the group default.');
+  await expect(page.getByRole('alert')).toContainText('default: the address is refused');
+  expect(w.puts.map((p) => p.path)).toEqual(['/upstreams/alpha', '/upstreams/beta', '/upstream-groups/default']);
+  expect(Object.keys(w.upstreams)).toEqual(['alpha', 'beta']);
+  expect(w.groups.default.members).toEqual(['a', 'b']);
+  // Both servers are stored now, so only the group is left to write, and it is written on the version the preview was read at.
+  await expect(row(page, 'alpha').getByTestId('suggested-chip')).toHaveText('Already there');
+  await expect(row(page, 'beta').getByTestId('suggested-chip')).toHaveText('Already there');
+  await expect(addButton(page)).toBeEnabled();
+  w.refuse = null;
+  w.puts.length = 0;
+  await addButton(page).click();
+  await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: the group default.');
+  expect(w.puts.map((p) => `${p.path} ${p.ifMatch}`)).toEqual(['/upstream-groups/default "9"']);
+  expect(w.groups.default.members).toEqual(['a', 'b', 'alpha', 'beta']);
+});
+
+test('ups_004 a save that is running is not interrupted: Escape, the backdrop and Close leave the drawer open, the choices are locked and the group is still written', async ({ page }) => {
+  let release!: () => void;
+  const w = world({ gate: { path: '/upstreams/alpha', open: new Promise<void>((r) => (release = r)) } });
+  await serve(page, w);
+  const panel = await openTab(page);
+  await choose(panel, 'suggested-set', 'Alpha and Beta');
+  const dialog = page.getByRole('dialog', { name: 'Alpha and Beta (over TLS)' });
+  await expect(row(page, 'alpha')).toBeVisible();
+  await addButton(page).click();
+  // The first call is on its way and not answered.
+  await expect.poll(() => w.log).toContain('PUT /upstreams/alpha');
+  await expect(dialog.getByRole('radio', { name: 'Replace the members of default' })).toBeDisabled();
+  await expect(dialog.getByRole('radio', { name: 'No group' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.locator('.backdrop').click({ position: { x: 10, y: 10 } });
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeVisible();
+  release();
+  await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
+  // The group was written, with the members the save was started for.
+  expect(w.groups.default.members).toEqual(['a', 'b', 'alpha', 'beta']);
+  expect(w.puts.map((p) => p.path)).toEqual(['/upstreams/alpha', '/upstreams/beta', '/upstream-groups/default']);
+  // Once it is done the choices are free again and the drawer closes as usual.
+  await expect(dialog.getByRole('radio', { name: 'No group' })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+for (const how of ['a double click', 'two clicks in one task'] as const) {
+  test(`ups_004 pressing Add twice (${how}) sends each call once`, async ({ page }) => {
+    let release!: () => void;
+    const w = world({ gate: { path: '/upstreams/alpha', open: new Promise<void>((r) => (release = r)) } });
+    await serve(page, w);
+    const panel = await openTab(page);
+    await choose(panel, 'suggested-set', 'Alpha and Beta');
+    await expect(row(page, 'alpha')).toBeVisible();
+    if (how === 'a double click') await addButton(page).dblclick();
+    // Both clicks are made before the page has drawn that it is busy: only the guard in the save stops the second.
+    else await addButton(page).evaluate((b: HTMLButtonElement) => { b.click(); b.click(); });
+    await expect.poll(() => w.log).toContain('PUT /upstreams/alpha');
+    release();
+    await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
+    expect(w.puts.map((p) => p.path)).toEqual(['/upstreams/alpha', '/upstreams/beta', '/upstream-groups/default']);
+  });
+}
+
+test('ups_004 a write that is refused (403) or does not reach the server says so, and the preview stays usable', async ({ page }) => {
+  const w = world({ fail: { '/upstreams/alpha': problem(403, 'forbidden', 'this account may not change the configuration') } });
+  await serve(page, w);
+  const panel = await openTab(page);
+  await choose(panel, 'suggested-set', 'Alpha and Beta');
+  await addButton(page).click();
+  await expect(page.getByRole('alert')).toContainText('this account may not change the configuration');
+  await expect(page.getByTestId('suggested-partial')).toHaveText('Not saved: alpha, beta, the group default.');
+  expect(w.upstreams).toEqual({});
+  // The preview is still there and Add works again.
+  await expect(page.getByTestId('suggested-row')).toHaveCount(2);
+  await expect(addButton(page)).toBeEnabled();
+  // The connection fails: the failure text of the page, and the same state.
+  w.fail = { '/upstreams/alpha': 'network' };
+  await addButton(page).click();
+  await expect(page.getByRole('alert')).toContainText('cannot reach the server');
+  await expect(page.getByRole('alert')).not.toContainText('this account may not');
+  await expect(page.getByTestId('suggested-partial')).toHaveText('Not saved: alpha, beta, the group default.');
+  await expect(page.getByTestId('suggested-row')).toHaveCount(2);
+  await expect(addButton(page)).toBeEnabled();
+  // And the same save goes through once the server answers.
+  w.fail = {};
+  await addButton(page).click();
+  await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('ups_004 replacing the members writes the set alone into the group, keeps the group\'s other keys, and the Configured tab shows what was saved', async ({ page }) => {
+  const w = world({ groups: { default: { members: ['a', 'b'], strategy: 'fastest', backup: ['keep'], parallel_fanout: 3, node_only: true } } });
+  await serve(page, w);
+  const panel = await openTab(page);
+  const editor = page.getByTestId('editor-upstream');
+  await choose(panel, 'suggested-set', 'Alpha and Beta');
+  await page.getByRole('dialog').getByRole('radio', { name: 'Replace the members of default' }).check();
+  await expect(page.getByTestId('suggested-group')).toHaveText('default fastest: alpha, beta');
+  await addButton(page).click();
+  await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
+  expect(w.puts.at(-1)).toEqual({
+    path: '/upstream-groups/default', ifMatch: '"9"',
+    body: { members: ['alpha', 'beta'], strategy: 'fastest', backup: ['keep'], parallel_fanout: 3, node_only: true },
+  });
+  // The editors read their lists again after the save (their `revision` moved): the Configured tab holds the new rows, and so does the group's card.
+  await page.keyboard.press('Escape');
+  await editor.getByTestId('tab-configured').click();
+  await expect(editor.getByTestId('entry-row')).toHaveCount(2);
+  await expect(editor.getByTestId('entry-row').filter({ hasText: 'alpha' })).toBeVisible();
+  await expect(editor.getByTestId('entry-row').filter({ hasText: 'beta' })).toBeVisible();
+  await expect(page.getByTestId('editor-upstream_group').getByTestId('entry-row')).toContainText('fastest: alpha, beta');
+});
+
+test('ups_004 a changed server says its other settings are replaced too when it has any; one with only an address, a TLS name and bootstrap servers, or with the defaults the server writes, does not', async ({ page }) => {
+  const w = world({
+    upstreams: {
+      alpha: { url: 'tls://198.51.100.1', tls_server_name: 'old.example', timeout_ms: 900, proxy: 'socks5://10.0.0.9:1080' },
+      beta: { url: 'tls://198.51.100.2', tls_server_name: 'old-b.example', bootstrap: ['192.0.2.53'] },
+      // What the server writes for a server nobody gave a setting: its defaults.
+      gamma: { url: 'udp://198.51.100.3', weight: 1, timeout_ms: 400, http_version: 'auto', pool_size: 4, idle_timeout_ms: 30000, tls_insecure_skip_verify: false },
+    },
+  });
+  await serve(page, w);
+  const panel = await openTab(page);
+  await choose(panel, 'suggested-set', 'Alpha and Beta');
+  await expect(row(page, 'alpha').getByTestId('suggested-chip')).toHaveText('Changes alpha');
+  await expect(row(page, 'beta').getByTestId('suggested-chip')).toHaveText('Changes beta');
+  await expect(row(page, 'alpha').getByTestId('suggested-replaces')).toHaveText('Its other settings, such as the timeout or the proxy, are replaced too.');
+  await expect(row(page, 'beta').getByTestId('suggested-replaces')).toHaveCount(0);
+  // The old address is marked as deleted text and the new one as inserted text, which is what a screen reader announces.
+  await expect(row(page, 'alpha').locator('del')).toHaveText('tls://198.51.100.1 (old.example)');
+  await expect(row(page, 'alpha').locator('ins')).toContainText('tls://192.0.2.1:853');
+  await expect(row(page, 'alpha').locator('ins')).toContainText('alpha.example');
+  // The page lists the rows as a list, and a set's title is English text on a page of any language.
+  await expect(page.getByTestId('suggested-preview')).toHaveAttribute('role', 'list');
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Alpha and Beta (over TLS)' })).toHaveAttribute('lang', 'en');
+  await addButton(page).click();
+  await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
+  // The server is replaced whole: nothing of its timeout or proxy is carried over.
+  expect(w.upstreams.alpha).toEqual({ url: 'tls://192.0.2.1:853', tls_server_name: 'alpha.example' });
+  expect(w.upstreams.beta).toEqual({ url: 'tls://192.0.2.2:853', tls_server_name: 'beta.example' });
+  await page.keyboard.press('Escape');
+  await choose(panel, 'suggested-set', 'Gamma alone');
+  await expect(row(page, 'gamma').getByTestId('suggested-chip')).toHaveText('Changes gamma');
+  await expect(page.getByTestId('suggested-replaces')).toHaveCount(0);
+});
+
+test('ups_004 the group that is written is the one read after the upstreams, not the one the preview showed', async ({ page }) => {
+  let release!: () => void;
+  const w = world({ gate: { path: '/upstreams/alpha', open: new Promise<void>((r) => (release = r)) } });
+  await serve(page, w);
+  const panel = await openTab(page);
+  await choose(panel, 'suggested-set', 'Alpha and Beta');
+  await expect(page.getByTestId('suggested-group')).toHaveText('default failover: a, b, alpha, beta');
+  await addButton(page).click();
+  await expect.poll(() => w.log).toContain('PUT /upstreams/alpha');
+  // While the first call is waiting, the group gains a member (not a change of the configuration version, so no refusal).
+  w.groups.default = { members: ['a', 'b', 'c'], strategy: 'failover' };
+  release();
+  await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
+  expect(w.groups.default.members).toEqual(['a', 'b', 'c', 'alpha', 'beta']);
 });
 
 test('ups_004 "Your own server" opens the form for one server', async ({ page }) => {

@@ -247,7 +247,8 @@ test('api_012 pseudo locale leaves no literal text: suggested upstreams, the tab
   const sent = await watch(page);
   let refuse: string | null = 'gamma';
   let version = 7;
-  const upstreams: Record<string, unknown> = { alpha: { url: 'tls://198.51.100.1' }, beta: { url: 'tls://192.0.2.2', tls_server_name: 'beta.example' } };
+  // `alpha` changes and has a setting of its own (a timeout), so the page's note that a replaced server's other settings go too is shown.
+  const upstreams: Record<string, unknown> = { alpha: { url: 'tls://198.51.100.1', timeout_ms: 900 }, beta: { url: 'tls://192.0.2.2', tls_server_name: 'beta.example' } };
   const groups: Record<string, unknown> = { default: { members: ['a', 'b'], strategy: 'parallel', parallel_fanout: 5, backup: ['kept'] } };
   const entriesOf = (of: Record<string, unknown>, kind: string) => ITEMS(Object.entries(of).map(([name, definition]) => ENTRY(kind, name, 'added', definition)));
   await page.route('**/api/v1/presets/upstreams', (r) => r.fulfill({ json: SUGGESTED }));
@@ -277,6 +278,7 @@ test('api_012 pseudo locale leaves no literal text: suggested upstreams, the tab
   await look('the tab: a set, your own server, the providers');
   await page.getByTestId('suggested-set').first().getByRole('button').click();
   await expect(page.getByTestId('suggested-row')).toHaveCount(4);
+  await expect(page.getByTestId('suggested-replaces')).toBeVisible();
   await look('a set: one that changes, one already there, two new, and the group');
   await page.locator('[data-testid="suggested-group-choice"] input').nth(1).check();
   await expect(page.getByTestId('suggested-blocked')).toBeVisible();

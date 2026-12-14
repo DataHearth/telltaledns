@@ -260,6 +260,9 @@ test('ops_005 pseudo locale leaves no literal text: the sentences of an overridi
 });
 
 /** How far the page reaches past the window at 360 px, and the first elements that stick out and are not inside a box that scrolls or clips.
+ * `without` is the same width with the sentences of the rows taken away: what the page reaches past the window by itself. In the pseudo locale
+ * a long caption ends in a run of dots no space can break, and in a wide font that run is wider than the window (8-i18n-fit.spec.ts reports it
+ * for the pages that do); that belongs to the page, so the sentences are held to what they add to it, and each one to the window (below).
  * Measured without the masked-client-IP banner (OPS-003), whose own text is wider than its box in the pseudo locale on every page. */
 const overflow = (page: Page) =>
   page.evaluate(async () => {
@@ -287,7 +290,12 @@ const overflow = (page: Page) =>
       if (r.width === 0 || r.right <= w + 1 || getComputedStyle(e).position === 'fixed' || clipped(e)) continue;
       if (wide.length < 3) wide.push(`${e.localName}.${typeof e.className === 'string' ? e.className.trim().replace(/\s+/g, '.') : ''} ${Math.round(r.width)}px`);
     }
-    return { over: document.documentElement.scrollWidth - w, wide };
+    const over = document.documentElement.scrollWidth - w;
+    const notes = [...document.querySelectorAll<HTMLElement>('[data-testid="entry-note"]')];
+    for (const n of notes) n.style.setProperty('display', 'none', 'important');
+    const without = document.documentElement.scrollWidth - w;
+    for (const n of notes) n.style.removeProperty('display');
+    return { over, without, wide };
   });
 
 for (const [name, query] of [
@@ -308,11 +316,20 @@ for (const [name, query] of [
           const box = await note.boundingBox();
           expect(box!.x, `${hash} ${kind}: the sentence of a ${source} entry starts inside the window`).toBeGreaterThanOrEqual(0);
           expect(box!.x + box!.width, `${hash} ${kind}: the sentence of a ${source} entry ends inside the window`).toBeLessThanOrEqual(360);
+          // The words too: a word or a run of dots wider than its box ends past the box without making the box wider.
+          const words = await note.evaluate((e) => {
+            const range = document.createRange();
+            range.selectNodeContents(e);
+            const r = range.getBoundingClientRect();
+            return { left: r.left, right: r.right };
+          });
+          expect(words.left, `${hash} ${kind}: the words of a ${source} entry start inside the window`).toBeGreaterThanOrEqual(0);
+          expect(words.right, `${hash} ${kind}: the words of a ${source} entry end inside the window`).toBeLessThanOrEqual(360);
         }
       }
       const closed = await overflow(page);
       expect(closed.wide, `${hash}: what sticks out of the page`).toEqual([]);
-      expect(closed.over, `${hash}: the page reaches past the window`).toBeLessThanOrEqual(0);
+      expect(closed.over, `${hash}: the sentences make the page reach past the window`).toBeLessThanOrEqual(closed.without);
     }
   });
 }

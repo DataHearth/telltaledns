@@ -977,7 +977,9 @@ pub struct ServiceInfo {
 
 /// REQ: UPS-004 (ADR-281) — the upstreams the web UI suggests: the installer's sets and the
 /// providers of the built-in catalog, as the entries to create.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+// (`Deserialize` is for the tests that read the answer back.)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct UpstreamPresets {
     /// The installer's choices, in its menu order.
     pub sets: Vec<UpstreamPresetSet>,
@@ -986,7 +988,8 @@ pub struct UpstreamPresets {
 }
 
 /// One of the installer's upstream choices.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamPresetSet {
     /// Never a provider's ID.
@@ -1003,7 +1006,8 @@ pub struct UpstreamPresetSet {
 }
 
 /// A public resolver of the catalog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamPresetProvider {
     #[schema(example = "quad9")]
@@ -1016,13 +1020,14 @@ pub struct UpstreamPresetProvider {
     pub dnssec: bool,
     /// Whether the service forwards EDNS Client Subnet.
     pub ecs: bool,
-    /// The protocols it offers among `tls`, `https` and `udp` (plain DNS, IPv4 addresses only), in
-    /// that order, with the entries for each.
+    /// The protocols it offers among `tls`, `https` and `udp` (plain DNS), in that order, with the
+    /// entries for each: IPv4 addresses only.
     pub protocols: Vec<UpstreamPresetProtocol>,
 }
 
 /// A provider's entries in one protocol.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamPresetProtocol {
     /// `tls`, `https` or `udp`.
@@ -1033,7 +1038,8 @@ pub struct UpstreamPresetProtocol {
 
 /// One upstream to create: its name, and the body of `PUT /api/v1/upstreams/{name}` (keys as that
 /// body writes them).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct UpstreamPresetEntry {
     #[schema(example = "cloudflare")]
     pub name: String,
@@ -1043,7 +1049,8 @@ pub struct UpstreamPresetEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "cloudflare-dns.com")]
     pub tls_server_name: Option<String>,
-    /// Servers that resolve a host name in `url`; absent when `url` is an address.
+    /// Given when `url` holds a host name: the addresses of the servers that resolve it. Absent
+    /// otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bootstrap: Vec<String>,
 }

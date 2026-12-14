@@ -4976,16 +4976,49 @@ fn obs_015_the_start_up_and_the_reload_put_their_configuration_in_force_through_
     }
 }
 
+/// REQ: UPS-004 (ADR-281) — a `PUT /upstreams/{name}` or `PUT /upstream-groups/{name}` as the web UI
+/// makes it: `body` stored under `name`, with `If-Match` set to the version `expect`.
+fn ups_write(kind: ManagedKind, name: &str, body: serde_json::Value, expect: u64) -> ManagedWrite {
+    ManagedWrite {
+        kind,
+        name: name.to_owned(),
+        body: Some(body),
+        dry_run: false,
+        expect: Some(expect),
+        by: "tests".to_owned(),
+        simulate: None,
+        by_admin: true,
+    }
+}
+
+/// The body of `PUT /upstreams/{name}` for a suggested entry: the entry without its name.
+fn ups_body(e: &telltale_api::model::UpstreamPresetEntry) -> serde_json::Value {
+    let mut b = serde_json::to_value(e).unwrap();
+    b.as_object_mut().unwrap().remove("name");
+    b
+}
+
+/// What the node has stored for `kind` (`upstream`, `upstream_group`): each name and its body.
+fn ups_rows(n: &Node, kind: &str) -> Vec<(String, String)> {
+    n.auth
+        .state()
+        .managed(kind)
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.name, m.body))
+        .collect()
+}
+
 /// REQ: UPS-004, API-002 (ADR-281) — a suggested set is saved by the calls the web UI makes, one
 /// after the other, each with `If-Match` set to the version the last answer gave: each upstream of
 /// the set (`PUT /upstreams/{name}`), then the group as it is now, read again from `config/entries`,
 /// with the new members (`PUT /upstream-groups/{name}`). What results is explicit entries (the set's
 /// ID is stored nowhere) and a group that keeps its other keys; repeating the upstream calls changes
 /// nothing; a stale `If-Match` is refused with 412 and stores nothing.
+// One story: upstreams, group, repeat, stale write.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one story: upstreams, group, repeat, stale write
+#[allow(clippy::too_many_lines)]
 async fn ups_004_a_suggested_set_is_saved_by_the_calls_the_web_ui_makes() {
-    use telltale_api::model::UpstreamPresetEntry;
     use telltale_api::problem::Code;
 
     let n = Node::standalone(config(WITH_BACKUP));
@@ -4997,31 +5030,9 @@ async fn ups_004_a_suggested_set_is_saved_by_the_calls_the_web_ui_makes() {
         .unwrap();
     let names: Vec<&str> = set.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["cloudflare", "cloudflare-2"]);
-    let put = |kind: ManagedKind, name: &str, body: serde_json::Value, expect: u64| ManagedWrite {
-        kind,
-        name: name.to_owned(),
-        body: Some(body),
-        dry_run: false,
-        expect: Some(expect),
-        by: "tests".to_owned(),
-        simulate: None,
-        by_admin: true,
-    };
-    // The body of `PUT /upstreams/{name}`: the entry without its name.
-    let body = |e: &UpstreamPresetEntry| {
-        let mut b = serde_json::to_value(e).unwrap();
-        b.as_object_mut().unwrap().remove("name");
-        b
-    };
-    let rows = |kind: &str| -> Vec<(String, String)> {
-        n.auth
-            .state()
-            .managed(kind)
-            .unwrap()
-            .into_iter()
-            .map(|m| (m.name, m.body))
-            .collect()
-    };
+    let put = ups_write;
+    let body = ups_body;
+    let rows = |kind: &str| ups_rows(&n, kind);
 
     // 1. Each upstream, with the version the last answer gave.
     let start = n.version();
@@ -5132,7 +5143,6 @@ async fn ups_004_a_suggested_set_is_saved_by_the_calls_the_web_ui_makes() {
 /// 23 presets), each with the protocols it offers (TLS, HTTPS, plain DNS) and the entries
 /// `Preset::expand` makes, as JSON of the shape the web UI reads.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one answer read whole: the sets, then a provider, then the rest
 async fn ups_004_the_backend_answers_with_the_catalog() {
     let n = Node::standalone(config(WITH_BACKUP));
     let presets = n.api.upstream_presets().unwrap();
@@ -5211,4 +5221,265 @@ async fn ups_004_the_backend_answers_with_the_catalog() {
     };
     assert_eq!(protocols("alidns"), ["udp"]);
     assert_eq!(protocols("opendns"), ["https", "udp"]);
+}
+
+/// The members of the group `name` that the node runs with now.
+fn ups_members(n: &Node, name: &str) -> Vec<String> {
+    n.running()
+        .upstream_group
+        .iter()
+        .find(|g| g.name.as_str() == name)
+        .map(|g| g.members.iter().map(ToString::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// The upstream `name` as the node runs it now, as JSON.
+fn ups_running(n: &Node, name: &str) -> serde_json::Value {
+    let run = n.running();
+    let found = run.upstream.iter().find(|u| u.name.as_str() == name);
+    serde_json::to_value(found.unwrap_or_else(|| panic!("no upstream `{name}` in effect"))).unwrap()
+}
+
+/// REQ: UPS-004, API-002 (ADR-281) — a suggested entry whose name an upstream already has replaces
+/// it whole (`PUT /upstreams/{name}` is not a merge): `cloudflare` saved as DNS over TLS, put in the
+/// group `default`, then saved again as plain DNS, changes the stored row and what runs (the
+/// certificate name is gone) while the group still lists it and is not written.
+#[tokio::test]
+async fn ups_004_saving_an_entry_of_an_existing_name_replaces_that_upstream() {
+    let n = Node::standalone(config(WITH_BACKUP));
+    let tls = json!({"url": "tls://1.1.1.1:853", "tls_server_name": "cloudflare-dns.com"});
+    let plain = json!({"url": "udp://1.1.1.1"});
+
+    // `cloudflare` as DNS over TLS, and listed in the group `default` as the page lists it.
+    let c = n
+        .api
+        .write_managed(ups_write(
+            ManagedKind::Upstream,
+            "cloudflare",
+            tls,
+            n.version(),
+        ))
+        .await
+        .unwrap();
+    assert!(c.applied && c.before.is_none(), "{c:?}");
+    let mut group = n
+        .api
+        .config_entries(Some("upstream_group"))
+        .into_iter()
+        .find(|g| g.name == "default")
+        .and_then(|g| g.definition)
+        .unwrap();
+    group["members"] = json!(["a", "b", "cloudflare"]);
+    n.api
+        .write_managed(ups_write(
+            ManagedKind::UpstreamGroup,
+            "default",
+            group,
+            c.config_version,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ups_members(&n, "default"), ["a", "b", "cloudflare"]);
+    let shown = ups_running(&n, "cloudflare");
+    assert_eq!(shown["url"], "tls://1.1.1.1:853");
+    assert_eq!(shown["tls_server_name"], "cloudflare-dns.com");
+    let (stored, group_rows) = (ups_rows(&n, "upstream"), ups_rows(&n, "upstream_group"));
+
+    // The same name as plain DNS: one row, replaced; nothing of the first body is kept.
+    let c = n
+        .api
+        .write_managed(ups_write(
+            ManagedKind::Upstream,
+            "cloudflare",
+            plain,
+            n.version(),
+        ))
+        .await
+        .unwrap();
+    assert!(c.applied && c.before.is_some(), "{c:?}");
+    assert_ne!(c.before, c.after, "{c:?}");
+    let rows = ups_rows(&n, "upstream");
+    assert_ne!(rows, stored, "the stored row changed");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (name, body) = &rows[0];
+    assert_eq!(name, "cloudflare");
+    // (The stored body is the whole upstream, so other keys are there; the first body's are not.)
+    assert!(
+        body.contains(r#""url":"udp://1.1.1.1""#)
+            && !body.contains("tls://")
+            && !body.contains("tls_server_name")
+            && !body.contains("cloudflare-dns.com"),
+        "{body}"
+    );
+    let shown = ups_running(&n, "cloudflare");
+    assert_eq!(shown["url"], "udp://1.1.1.1");
+    assert!(shown["tls_server_name"].is_null(), "{shown}");
+    let run = n.running();
+    assert_eq!(
+        run.upstream
+            .iter()
+            .filter(|u| u.name.as_str() == "cloudflare")
+            .count(),
+        1,
+        "one upstream of that name"
+    );
+    assert_eq!(ups_members(&n, "default"), ["a", "b", "cloudflare"]);
+    assert_eq!(
+        ups_rows(&n, "upstream_group"),
+        group_rows,
+        "the group is not written"
+    );
+}
+
+/// REQ: UPS-004, API-002 (ADR-281, ADR-069) — an entry named like an upstream a config file defines
+/// (`a`, plain DNS there) replaces it: it is saved as an override, what runs is the new entry, and
+/// the group that lists the name still does.
+#[tokio::test]
+async fn ups_004_saving_an_entry_of_a_config_file_upstreams_name_overrides_it() {
+    let n = Node::standalone(config(WITH_BACKUP));
+    assert_eq!(
+        source_of(&n, "upstream", "a").as_deref(),
+        Some("file"),
+        "the file's own upstream"
+    );
+    n.api
+        .write_managed(ups_write(
+            ManagedKind::Upstream,
+            "a",
+            json!({"url": "tls://9.9.9.9:853", "tls_server_name": "dns.quad9.net"}),
+            n.version(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(source_of(&n, "upstream", "a").as_deref(), Some("override"));
+    let shown = ups_running(&n, "a");
+    assert_eq!(shown["url"], "tls://9.9.9.9:853");
+    assert_eq!(shown["tls_server_name"], "dns.quad9.net");
+    assert_eq!(ups_members(&n, "default"), ["a", "b"]);
+}
+
+/// REQ: UPS-004, API-002 (ADR-281) — an entry whose URL holds a host name is saved with its bootstrap
+/// servers, as the page sends it: the installer's choice 9 (`tencent`, `tls://dot.pub:853` with
+/// `119.29.29.29`) and a provider's DNS over HTTPS entry (Cloudflare's, with its two addresses) go
+/// through `PUT /upstreams/{name}` and are read back, in what runs and in `config/entries`.
+#[tokio::test]
+async fn ups_004_a_host_name_entry_is_saved_with_its_bootstrap_servers() {
+    let n = Node::standalone(config(WITH_BACKUP));
+    let presets = n.api.upstream_presets().unwrap();
+    let tencent = presets
+        .sets
+        .iter()
+        .find(|s| s.installer_choice == 9)
+        .and_then(|s| s.entries.iter().find(|e| e.name == "tencent"))
+        .unwrap();
+    let doh = presets
+        .providers
+        .iter()
+        .find(|p| p.id == "cloudflare")
+        .and_then(|p| p.protocols.iter().find(|p| p.protocol == "https"))
+        .map(|p| &p.entries[0])
+        .unwrap();
+    for (entry, url, bootstrap) in [
+        (tencent, "tls://dot.pub:853", vec!["119.29.29.29"]),
+        (
+            doh,
+            "https://cloudflare-dns.com/dns-query",
+            vec!["1.1.1.1", "1.0.0.1"],
+        ),
+    ] {
+        assert_eq!(entry.url, url);
+        assert_eq!(entry.bootstrap, bootstrap, "{}", entry.name);
+        let c = n
+            .api
+            .write_managed(ups_write(
+                ManagedKind::Upstream,
+                &entry.name,
+                ups_body(entry),
+                n.version(),
+            ))
+            .await
+            .unwrap();
+        assert!(c.applied && c.before.is_none(), "{}: {c:?}", entry.name);
+        // What runs.
+        let running = ups_running(&n, &entry.name);
+        assert_eq!(running["url"], url, "{}", entry.name);
+        assert_eq!(running["bootstrap"], json!(bootstrap), "{}", entry.name);
+        // What `config/entries` shows for it.
+        let shown = n
+            .api
+            .config_entries(Some("upstream"))
+            .into_iter()
+            .find(|e| e.name == entry.name)
+            .and_then(|e| e.definition)
+            .unwrap();
+        assert_eq!(shown["url"], url, "{}", entry.name);
+        assert_eq!(shown["bootstrap"], json!(bootstrap), "{}", entry.name);
+    }
+}
+
+/// REQ: UPS-004, API-002 (ADR-281) — saving a set on a node that has no group `default` creates it:
+/// the page sends the set's strategy and the names of its entries after the entries themselves, and
+/// the group is added (not an override of a file's), runs with those members, and leaves the files'
+/// other group as it was.
+#[tokio::test]
+async fn ups_004_saving_a_set_creates_the_default_group_when_there_is_none() {
+    let n = Node::standalone(config(WITHOUT_DEFAULT));
+    assert!(
+        n.api
+            .config_entries(Some("upstream_group"))
+            .iter()
+            .all(|g| g.name != "default"),
+        "the node starts without a `default`"
+    );
+    let presets = n.api.upstream_presets().unwrap();
+    let set = presets
+        .sets
+        .iter()
+        .find(|s| s.id == "cloudflare-quad9-tls")
+        .unwrap();
+    let mut version = n.version();
+    for e in &set.entries {
+        let c = n
+            .api
+            .write_managed(ups_write(
+                ManagedKind::Upstream,
+                &e.name,
+                ups_body(e),
+                version,
+            ))
+            .await
+            .unwrap();
+        assert!(c.applied && c.before.is_none(), "{}: {c:?}", e.name);
+        version = c.config_version;
+    }
+    let members: Vec<&str> = set.entries.iter().map(|e| e.name.as_str()).collect();
+    let c = n
+        .api
+        .write_managed(ups_write(
+            ManagedKind::UpstreamGroup,
+            "default",
+            json!({"members": members, "strategy": set.strategy}),
+            version,
+        ))
+        .await
+        .unwrap();
+    assert!(c.applied && c.before.is_none(), "{c:?}");
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("added")
+    );
+    let run = n.running();
+    let default = run
+        .upstream_group
+        .iter()
+        .find(|g| g.name.as_str() == "default")
+        .unwrap();
+    let shown = serde_json::to_value(default).unwrap();
+    assert_eq!(shown["members"], json!(["cloudflare", "quad9"]));
+    assert_eq!(shown["strategy"], "fastest");
+    assert_eq!(
+        ups_members(&n, "edge"),
+        ["b"],
+        "the files' group is as it was"
+    );
 }

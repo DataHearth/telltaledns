@@ -292,8 +292,8 @@ impl Preset {
     /// REQ: UPS-004 (ADR-281) — what the web UI offers of this provider: for each of
     /// [`SUGGESTED_PROTOCOLS`] the provider has endpoints in, those entries as [`Preset::expand`]
     /// writes them (so the names and bootstrap servers follow the same rules as `telltale presets
-    /// show`), plain DNS with IPv4 addresses only, as the installer writes it. A provider that needs
-    /// an ID of the person's own (`params`) offers nothing.
+    /// show`), IPv4 addresses only in every protocol, as the installer writes them. A provider that
+    /// needs an ID of the person's own (`params`) offers nothing.
     pub fn suggestions(&self) -> Vec<(Protocol, Vec<ExpandedUpstream>)> {
         if !self.params.is_empty() {
             return Vec::new();
@@ -303,7 +303,7 @@ impl Preset {
             .filter_map(|protocol| {
                 let opts = ExpandOptions {
                     protocols: vec![protocol],
-                    no_ipv6: protocol == Protocol::Udp,
+                    no_ipv6: true,
                     ..ExpandOptions::default()
                 };
                 let expansion = self.expand(&opts).ok()?;
@@ -835,7 +835,17 @@ mod tests {
         let want: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, want, "{what}");
         for e in entries {
-            Endpoint::parse(&e.url).unwrap_or_else(|err| panic!("{what}: {}: {err}", e.url));
+            let parsed =
+                Endpoint::parse(&e.url).unwrap_or_else(|err| panic!("{what}: {}: {err}", e.url));
+            // A host name needs servers to look it up with: the installer writes them for
+            // `dot.pub`, and `expand` for every provider's host names.
+            if matches!(parsed.host, Host::Name(_)) {
+                assert!(
+                    !e.bootstrap.is_empty(),
+                    "{what}: {} is a host name and has no bootstrap servers",
+                    e.url
+                );
+            }
         }
     }
 
@@ -926,6 +936,52 @@ mod tests {
                 Protocol::Tls,
                 vec!["tls://94.140.14.14".into(), "tls://94.140.15.15".into()]
             )
+        );
+    }
+
+    /// Every protocol is IPv4 only, as the installer writes its choices: no endpoint of the
+    /// catalog has an IPv6 address in DNS over TLS or HTTPS today, so a provider that gets one
+    /// later is held to the same rule, shown here on a made-up provider.
+    #[test]
+    fn ups_004_suggestions_are_ipv4_only_in_every_protocol() {
+        let endpoint = |url: &str| PresetEndpoint {
+            url: url.to_owned(),
+            tls_server_name: None,
+        };
+        let probe = Preset {
+            id: "probe".into(),
+            name: "Probe".into(),
+            homepage: "https://example.com/".into(),
+            sources: Vec::new(),
+            filtering: Filtering::None,
+            dnssec: false,
+            ecs: false,
+            params: Vec::new(),
+            endpoint: [
+                "udp://192.0.2.1",
+                "udp://[2001:db8::1]",
+                "tls://192.0.2.1",
+                "tls://[2001:db8::1]",
+                "https://dns.example.net/dns-query",
+            ]
+            .map(endpoint)
+            .into(),
+        };
+        let urls: Vec<(Protocol, Vec<String>)> = probe
+            .suggestions()
+            .into_iter()
+            .map(|(p, e)| (p, e.into_iter().map(|u| u.url).collect()))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                (Protocol::Tls, vec!["tls://192.0.2.1".to_owned()]),
+                (
+                    Protocol::Https,
+                    vec!["https://dns.example.net/dns-query".to_owned()]
+                ),
+                (Protocol::Udp, vec!["udp://192.0.2.1".to_owned()]),
+            ]
         );
     }
 }

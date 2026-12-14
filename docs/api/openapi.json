@@ -25450,7 +25450,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Servers that resolve a host name in `url`; absent when `url` is an address."
+            "description": "Given when `url` holds a host name: the addresses of the servers that resolve it. Absent\notherwise."
           },
           "name": {
             "type": "string",
@@ -25531,7 +25531,7 @@
             "items": {
               "$ref": "#/components/schemas/UpstreamPresetProtocol"
             },
-            "description": "The protocols it offers among `tls`, `https` and `udp` (plain DNS, IPv4 addresses only), in\nthat order, with the entries for each."
+            "description": "The protocols it offers among `tls`, `https` and `udp` (plain DNS), in that order, with the\nentries for each: IPv4 addresses only."
           }
         }
       },

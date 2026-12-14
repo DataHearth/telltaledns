@@ -2413,6 +2413,7 @@ async fn list_presets() -> Result<Json<Vec<ListPreset>>, Problem> {
 /// a set is applied by sending its entries to the upstream routes and then the group.
 #[utoipa::path(get, path = "/api/v1/presets/upstreams", tag = "config",
     responses((status = 200, body = model::UpstreamPresets, description = "The suggested sets and providers.")))]
+// REQ: UPS-004 (ADR-281)
 async fn upstream_presets(
     State(b): State<Shared>,
 ) -> Result<Json<model::UpstreamPresets>, Problem> {

@@ -2142,6 +2142,80 @@ async fn ups_004_an_agent_reads_the_suggested_upstreams_with_config_read() {
     }
 }
 
+/// REQ: UPS-004, API-002 (ADR-281) — the web UI saves a suggested set with `If-Match` on every call:
+/// on `PUT /api/v1/upstreams/{name}` and `PUT /api/v1/upstream-groups/{name}` the version in the
+/// header (quoted, weak or bare) reaches the backend as the version to expect, no header and `*` ask
+/// for no check, a value that is not a version is refused before the backend is asked, and a
+/// configuration that changed since is a 412 on both routes.
+#[tokio::test]
+async fn ups_004_if_match_reaches_the_backend_and_a_changed_configuration_is_a_412() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let put = |uri: &str, if_match: Option<&str>, body: &serde_json::Value| {
+        let mut request = Request::put(uri)
+            .header("authorization", format!("Bearer {}", app.bearer))
+            .header("content-type", "application/json");
+        if let Some(version) = if_match {
+            request = request.header("if-match", version);
+        }
+        request.body(Body::from(body.to_string())).unwrap()
+    };
+    let upstream = serde_json::json!({
+        "url": "tls://1.1.1.1:853", "tls_server_name": "cloudflare-dns.com"
+    });
+    let group = serde_json::json!({"members": ["cloudflare"], "strategy": "fastest"});
+    let routes = [
+        (
+            "/api/v1/upstreams/cloudflare",
+            ManagedKind::Upstream,
+            &upstream,
+        ),
+        (
+            "/api/v1/upstream-groups/default",
+            ManagedKind::UpstreamGroup,
+            &group,
+        ),
+    ];
+    for (uri, kind, body) in routes {
+        for (header, want) in [
+            (Some("\"7\""), Some(7)),
+            (Some("W/\"8\""), Some(8)),
+            (Some("9"), Some(9)),
+            (Some("*"), None),
+            (None, None),
+        ] {
+            let (status, _, v) = send(&app, put(uri, header, body)).await;
+            assert_eq!(status, StatusCode::OK, "{uri} {header:?}: {v}");
+            let seen = backend.writes().pop().unwrap();
+            assert_eq!(
+                (seen.kind, seen.expect, seen.dry_run, seen.body.as_ref()),
+                (kind, want, false, Some(body)),
+                "{uri} If-Match {header:?}"
+            );
+        }
+        // Not a version: refused, and the backend is not asked.
+        let asked = backend.writes().len();
+        let (status, _, v) = send(&app, put(uri, Some("latest"), body)).await;
+        assert!(
+            status.is_client_error() && status != StatusCode::PRECONDITION_FAILED,
+            "{uri}: {status} {v}"
+        );
+        assert_eq!(
+            backend.writes().len(),
+            asked,
+            "{uri}: the backend was asked"
+        );
+    }
+    // The configuration changed since the version the page read: 412, on both routes.
+    backend
+        .stale
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for (uri, _, body) in routes {
+        let (status, _, v) = send(&app, put(uri, Some("\"5\""), body)).await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{uri}: {v}");
+    }
+}
+
 #[test]
 fn ops_004_outbound_proxy_url_and_diff_redaction() {
     assert_eq!(

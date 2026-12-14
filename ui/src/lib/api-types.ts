@@ -10113,7 +10113,10 @@ export interface components {
          *     body writes them).
          */
         UpstreamPresetEntry: {
-            /** @description Servers that resolve a host name in `url`; absent when `url` is an address. */
+            /**
+             * @description Given when `url` holds a host name: the addresses of the servers that resolve it. Absent
+             *     otherwise.
+             */
             bootstrap?: string[];
             /** @example cloudflare */
             name: string;
@@ -10147,8 +10150,8 @@ export interface components {
             /** @example Quad9 (filtered, DNSSEC) */
             name: string;
             /**
-             * @description The protocols it offers among `tls`, `https` and `udp` (plain DNS, IPv4 addresses only), in
-             *     that order, with the entries for each.
+             * @description The protocols it offers among `tls`, `https` and `udp` (plain DNS), in that order, with the
+             *     entries for each: IPv4 addresses only.
              */
             protocols: components["schemas"]["UpstreamPresetProtocol"][];
         };

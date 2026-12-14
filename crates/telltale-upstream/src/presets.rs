@@ -367,7 +367,6 @@ mod tests {
             "quad9",
             "adguard",
             "nextdns",
-            "mullvad",
             "controld",
         ] {
             assert!(find(id).is_some(), "missing {id}");
@@ -773,7 +772,8 @@ mod tests {
         let installer = installer_choices();
         let all = sets().unwrap();
         let wanted: Vec<u8> = installer.keys().copied().collect();
-        assert_eq!(wanted, [1, 2, 3, 4, 5, 6, 7, 9], "the installer's menu");
+        // 5 is retired and its number is not reused (ADR-282).
+        assert_eq!(wanted, [1, 2, 3, 4, 6, 7, 9], "the installer's menu");
         let have: Vec<u8> = all.iter().map(|s| s.installer_choice).collect();
         assert_eq!(have, wanted, "one set for each choice, in menu order");
         for set in all {
@@ -859,7 +859,7 @@ mod tests {
             .filter(|p| !p.suggestions().is_empty())
             .map(|p| p.id.as_str())
             .collect();
-        assert_eq!(offered.len(), 23, "{offered:?}");
+        assert_eq!(offered.len(), 21, "{offered:?}");
         for id in ["nextdns", "controld"] {
             assert!(
                 !offered.contains(&id),
@@ -896,11 +896,11 @@ mod tests {
                 .map(|(p, e)| (p, e.into_iter().map(|u| u.url).collect()))
                 .collect()
         };
-        // A provider offers the protocols it has: Mullvad has no plain DNS, AliDNS only plain DNS.
+        // A provider offers the protocols it has: OpenDNS has no DNS over TLS, AliDNS only plain DNS.
         let kinds =
             |id: &str| -> Vec<Protocol> { protocols(id).into_iter().map(|(p, _)| p).collect() };
         assert_eq!(kinds("cloudflare"), SUGGESTED_PROTOCOLS);
-        assert_eq!(kinds("mullvad"), [Protocol::Tls, Protocol::Https]);
+        assert_eq!(kinds("opendns"), [Protocol::Https, Protocol::Udp]);
         assert_eq!(kinds("alidns"), [Protocol::Udp]);
         // Plain DNS is IPv4 only, as the installer writes it; the names are `expand`'s.
         let cloudflare = find("cloudflare").unwrap().suggestions();

@@ -5127,9 +5127,9 @@ async fn ups_004_a_suggested_set_is_saved_by_the_calls_the_web_ui_makes() {
     assert_eq!((rows("upstream"), rows("upstream_group")), stored);
 }
 
-/// REQ: UPS-004 (ADR-281) — the real backend answers with the catalog: the installer's eight sets
-/// in menu order, as written; and the providers that need no ID of the person's own (23 of the 25
-/// presets), each with the protocols it offers (TLS, HTTPS, plain DNS) and the entries
+/// REQ: UPS-004 (ADR-281, ADR-282) — the real backend answers with the catalog: the installer's seven
+/// sets in menu order, as written; and the providers that need no ID of the person's own (21 of the
+/// 23 presets), each with the protocols it offers (TLS, HTTPS, plain DNS) and the entries
 /// `Preset::expand` makes, as JSON of the shape the web UI reads.
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // one answer read whole: the sets, then a provider, then the rest
@@ -5144,14 +5144,13 @@ async fn ups_004_the_backend_answers_with_the_catalog() {
             "cloudflare-tls",
             "quad9-tls",
             "google-tls",
-            "mullvad-tls",
             "adguard-tls",
             "cloudflare-quad9-plain",
             "alidns-dnspod"
         ]
     );
     let choices: Vec<u8> = presets.sets.iter().map(|s| s.installer_choice).collect();
-    assert_eq!(choices, [1, 2, 3, 4, 5, 6, 7, 9]);
+    assert_eq!(choices, [1, 2, 3, 4, 6, 7, 9]);
     let json_of = serde_json::to_value(&presets).unwrap();
     assert_eq!(
         json_of["sets"][0],
@@ -5168,15 +5167,13 @@ async fn ups_004_the_backend_answers_with_the_catalog() {
             ]
         })
     );
-    // The set of one member is `failover`, as the installer writes it; one with a host name has
-    // its bootstrap servers.
-    assert_eq!(json_of["sets"][4]["strategy"], "failover");
+    // A set with a host name has its bootstrap servers.
     assert_eq!(
-        json_of["sets"][7]["entries"][2],
+        json_of["sets"][6]["entries"][2],
         json!({"name": "tencent", "url": "tls://dot.pub:853", "bootstrap": ["119.29.29.29"]})
     );
 
-    assert_eq!(presets.providers.len(), 23);
+    assert_eq!(presets.providers.len(), 21);
     let provider = |id: &str| presets.providers.iter().find(|p| p.id == id);
     assert!(provider("nextdns").is_none() && provider("controld").is_none());
     assert_eq!(
@@ -5203,7 +5200,7 @@ async fn ups_004_the_backend_answers_with_the_catalog() {
             ]
         })
     );
-    // A provider with plain DNS only offers that; one without it offers the encrypted two.
+    // A provider with plain DNS only offers that; one without DNS over TLS offers the others.
     let protocols = |id: &str| -> Vec<String> {
         provider(id)
             .unwrap()
@@ -5213,5 +5210,5 @@ async fn ups_004_the_backend_answers_with_the_catalog() {
             .collect()
     };
     assert_eq!(protocols("alidns"), ["udp"]);
-    assert_eq!(protocols("mullvad"), ["tls", "https"]);
+    assert_eq!(protocols("opendns"), ["https", "udp"]);
 }

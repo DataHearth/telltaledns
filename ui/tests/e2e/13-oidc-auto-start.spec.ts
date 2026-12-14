@@ -105,6 +105,20 @@ async function signedIn(browser: Browser, o: { init?: () => void; listening?: bo
   return v;
 }
 
+/** The Query log asks for the workloads (`GET /api/v1/kubernetes/status`) once its first rows are drawn, a moment after its
+ * heading shows. A test that ends the session right after the heading must not let that call be the one that finds it
+ * gone: the sign-in would return to the page the visitor was on then, not to the one the test goes to (and the page may
+ * already be on its way to the provider when the test acts). The workloads are not what such a test is about, so the status
+ * is answered here as Kubernetes off, and the page asks for nothing more (no list of workloads after it either). */
+async function withoutWorkloads(v: Visitor): Promise<Visitor> {
+  await v.context.route('**/api/v1/kubernetes/status', (route) =>
+    route
+      .fulfill({ json: { enabled: false, role: 'off', watching: false, workloads: 0, pods: 0, addressesDropped: 0, namespacesWatched: [] } })
+      .catch(() => undefined),
+  );
+  return v;
+}
+
 const button = (p: Page) => p.getByRole('link', { name: /^Sign in with / });
 const going = (p: Page) => p.getByTestId('autostart-going');
 const paused = (p: Page) => p.getByTestId('autostart-paused');
@@ -200,7 +214,7 @@ test('api_004 a live sign-out in the API explorer also waits for a click', async
 });
 
 test('api_004 a session that ends starts the sign-in and returns to where the visitor was', async ({ browser }) => {
-  const v = await signedIn(browser);
+  const v = await withoutWorkloads(await signedIn(browser));
   await v.page.goto('/#/queries');
   await expect(v.page.getByRole('heading', { name: 'Query log' })).toBeVisible({ timeout: 20_000 });
   // The session ends (expired, or revoked elsewhere): the next call finds it gone.
@@ -409,7 +423,7 @@ test('api_004 back from the provider after an automatic start waits for a click'
     console.log(`DVP_BFCACHE auto-start probe ${own.version()} ${note}${JSON.stringify(probe)}`);
     await probeContext.close();
     test.skip(!probe.restored, noCache(own, note, probe.why));
-    const v = await signedIn(own, { init: NOTE_RESTORED });
+    const v = await withoutWorkloads(await signedIn(own, { init: NOTE_RESTORED }));
     await v.page.goto('/#/');
     await expect(v.page.getByRole('heading', { name: 'Dashboard' }).first()).toBeVisible({ timeout: 20_000 });
     await v.page.evaluate(() => (location.hash = '#/queries'));

@@ -12,7 +12,7 @@
 [![Dependabot](https://img.shields.io/badge/dependabot-enabled-025e8c?logo=dependabot)](https://github.com/paimonsoror/telltaledns/pulls?q=is%3Apr+author%3Aapp%2Fdependabot)
 
 <!-- languages:begin -->
-**Languages:** web UI in English, Français (90%), Русский (83%) and 简体中文 (80%) · installer in English and 简体中文 · [help translate](https://paimonsoror.github.io/telltaledns/dev-languages.html)
+**Languages:** web UI in English, Français (90%), Русский (86%) and 简体中文 (80%) · installer in English and 简体中文 · [help translate](https://paimonsoror.github.io/telltaledns/dev-languages.html)
 <!-- languages:end -->
 
 **See every question. Answer on your terms.**
@@ -137,6 +137,7 @@ Thank you to everyone who helps make TelltaleDNS better, whether by reporting wh
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/VNxDein"><img src="https://avatars.githubusercontent.com/u/162845632?v=4?s=100" width="100px;" alt="Dein"/><br /><sub><b>Dein</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/issues/192" title="Ideas, Planning, & Feedback">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/liru55"><img src="https://avatars.githubusercontent.com/u/123709459?v=4?s=100" width="100px;" alt="liru55"/><br /><sub><b>liru55</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/issues?q=author%3Aliru55" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/lyn1dev"><img src="https://avatars.githubusercontent.com/u/78355114?v=4?s=100" width="100px;" alt="lyn1"/><br /><sub><b>lyn1</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/pull/211" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/flaviomartil"><img src="https://avatars.githubusercontent.com/u/60192455?v=4?s=100" width="100px;" alt="Flávio Martil"/><br /><sub><b>Flávio Martil</b></sub></a><br /><a href="https://github.com/paimonsoror/telltaledns/pull/215" title="Translation">🌍</a></td>
     </tr>
   </tbody>
 </table>

@@ -42,22 +42,6 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-fn security_headers(h: &mut HeaderMap) {
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP),
-    );
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-}
-
 /// The most one embedded UI file may inflate to (the biggest is under 1 MB): a damaged stream
 /// can't grow past it.
 const MAX_INFLATED: usize = 8 << 20;
@@ -92,6 +76,12 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
 
 /// Serves a UI file (`/` is `index.html`); anything else is 404.
 pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
+    let mut resp = serve_inner(method, uri, headers);
+    crate::apply_security_headers(&mut resp, false);
+    resp
+}
+
+fn serve_inner(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -141,7 +131,10 @@ pub fn serve(method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
     if encoded {
         h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
-    security_headers(h);
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
     resp
 }
 

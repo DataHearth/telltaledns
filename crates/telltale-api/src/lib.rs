@@ -1253,7 +1253,50 @@ pub fn router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             auth,
             auth::routes::authenticate,
         ));
-    api.merge(mcp_routes).merge(well_known)
+    api.merge(mcp_routes)
+        .merge(well_known)
+        .layer(axum::middleware::from_fn(security_headers_middleware))
+}
+
+/// REQ: API-003, API-005 — default Content Security Policy for non-UI responses (API, MCP,
+/// metrics, probes, errors). Embedded UI responses set [`ui::CSP`] instead.
+pub const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+
+/// REQ: API-003, API-005 — attaches baseline browser security headers to `resp` without
+/// overwriting headers a handler already set (such as [`ui::CSP`] on UI pages or `Cache-Control`
+/// on `/health/overview` and immutable UI assets). When `no_store` is true and `Cache-Control`
+/// is absent, sets `Cache-Control: no-store`.
+pub fn apply_security_headers(resp: &mut Response, no_store: bool) {
+    use axum::http::{HeaderValue, header};
+    let h = resp.headers_mut();
+    h.entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    h.entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    h.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| HeaderValue::from_static(API_CSP));
+    if no_store {
+        h.entry(header::CACHE_CONTROL)
+            .or_insert_with(|| HeaderValue::from_static("no-store"));
+    }
+}
+
+/// REQ: API-003, API-005 — outer middleware that applies baseline security headers to every
+/// response and `Cache-Control: no-store` by default on `/api/v1/*` and `/mcp` responses.
+pub async fn security_headers_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let no_store = path == "/api/v1"
+        || path.starts_with("/api/v1/")
+        || path == "/mcp"
+        || path.starts_with("/mcp/");
+    let mut resp = next.run(req).await;
+    apply_security_headers(&mut resp, no_store);
+    resp
 }
 
 /// RFC 9728 metadata for `/mcp`: the resource, its authorization server (the configured OIDC
@@ -1851,7 +1894,8 @@ async fn git_hook(
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    b.git_hook(sig, body.to_vec())?;
+    let body = body.to_vec();
+    blocking(move || b.git_hook(sig, body)).await?;
     Ok(axum::http::StatusCode::ACCEPTED)
 }
 
@@ -2988,3 +3032,257 @@ async fn upstreams(State(b): State<Shared>) -> Json<Items<UpstreamInfo>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod security_headers_tests {
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::{HeaderMap, Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    struct MinimalBackend;
+
+    impl Backend for MinimalBackend {
+        fn system_info(&self) -> SystemInfo {
+            unreachable!("not called in security_headers_tests")
+        }
+        fn timeseries(&self, _: Step, _: u64, _: u64) -> Vec<TimeBucket> {
+            Vec::new()
+        }
+        fn top(&self, _: TopKind, _: Hour, _: usize, _: Option<IpAddr>) -> Vec<TopItem> {
+            Vec::new()
+        }
+        fn latency(&self, _: LatencyBy, _: Hour) -> Vec<LatencyRow> {
+            Vec::new()
+        }
+        fn queries(&self, _: &QueryParams, _: u64, _: u64, _: usize) -> Result<QueryPage, Problem> {
+            Ok(QueryPage::default())
+        }
+        fn explain(&self, _: &ExplainParams) -> Result<Explanation, Problem> {
+            Err(Problem::unavailable("unused"))
+        }
+        fn lists(&self) -> Vec<ListInfo> {
+            Vec::new()
+        }
+        fn groups(&self) -> Vec<GroupInfo> {
+            Vec::new()
+        }
+        fn clients(&self) -> Vec<ClientInfo> {
+            Vec::new()
+        }
+        fn upstreams(&self) -> Vec<UpstreamInfo> {
+            Vec::new()
+        }
+        fn health_overview(
+            &self,
+            range: health_overview::Range,
+            detail: health_overview::Detail,
+        ) -> Result<health_overview::HealthOverview, Problem> {
+            Ok(health_overview::HealthOverview {
+                range: range.label().into(),
+                detail: detail.label().into(),
+                ..health_overview::HealthOverview::default()
+            })
+        }
+    }
+
+    fn assert_baseline_headers(h: &HeaderMap, expected_csp: &str, label: &str) {
+        assert_eq!(
+            h.get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "{label}: x-content-type-options"
+        );
+        assert_eq!(
+            h.get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("DENY"),
+            "{label}: x-frame-options"
+        );
+        assert_eq!(
+            h.get("referrer-policy").and_then(|v| v.to_str().ok()),
+            Some("no-referrer"),
+            "{label}: referrer-policy"
+        );
+        assert_eq!(
+            h.get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_csp),
+            "{label}: content-security-policy"
+        );
+    }
+
+    fn test_app() -> (Router, String) {
+        let state = Arc::new(telltale_store::state::State::in_memory().unwrap());
+        let auth = Arc::new(auth::Auth::new(state, auth::Settings::default()));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let admin = auth
+            .create_user(
+                "alice",
+                "correct horse battery staple",
+                auth::Role::Admin,
+                false,
+                now,
+            )
+            .unwrap();
+        let (tok_id, tok_secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+        auth.state()
+            .create_token(
+                &tok_id,
+                admin.id,
+                "cli",
+                &auth::crypto::secret_hash(&tok_secret),
+                "admin",
+                None,
+                now,
+            )
+            .unwrap();
+        let bearer = format!("tt_{tok_id}_{tok_secret}");
+        (router(Arc::new(MinimalBackend), auth), bearer)
+    }
+
+    /// REQ: API-003, API-005 (F-02) — API, auth, secret-creating, and API 404 responses carry
+    /// baseline browser security headers and `Cache-Control: no-store`.
+    #[tokio::test]
+    async fn api_005_f02_api_and_secret_routes_set_security_headers_and_no_store() {
+        let (app, _) = test_app();
+
+        let r = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_baseline_headers(r.headers(), API_CSP, "/api/v1/auth/status");
+        assert_eq!(r.headers()["cache-control"], "no-store");
+
+        let r = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"alice","password":"correct horse battery staple"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_baseline_headers(r.headers(), API_CSP, "/api/v1/auth/login");
+        assert_eq!(r.headers()["cache-control"], "no-store");
+        let cookie = r.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let login_body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap())
+                .unwrap();
+        let csrf = login_body["csrfToken"].as_str().unwrap().to_owned();
+
+        let r = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/tokens")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"secret-tok","scope":"read"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+        assert_baseline_headers(r.headers(), API_CSP, "POST /api/v1/tokens");
+        assert_eq!(r.headers()["cache-control"], "no-store");
+
+        let r = app
+            .oneshot(
+                Request::get("/api/v1/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_baseline_headers(r.headers(), API_CSP, "/api/v1/does-not-exist");
+        assert_eq!(r.headers()["cache-control"], "no-store");
+    }
+
+    /// REQ: API-003, API-005 (F-02) — `/health/overview` preserves `private, max-age=10`, `/mcp`
+    /// gets `no-store`, `.well-known` and UI 404 get baseline headers, and `/` preserves `ui::CSP`
+    /// and `Cache-Control: no-cache`.
+    #[tokio::test]
+    async fn api_005_f02_overview_mcp_and_ui_preserve_intended_headers() {
+        let (app, bearer) = test_app();
+
+        let r = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/health/overview?range=1h&detail=summary")
+                    .header("authorization", format!("Bearer {bearer}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_baseline_headers(r.headers(), API_CSP, "/api/v1/health/overview");
+        assert_eq!(r.headers()["cache-control"], "private, max-age=10");
+
+        let r = app
+            .clone()
+            .oneshot(Request::get("/mcp").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_baseline_headers(r.headers(), API_CSP, "/mcp");
+        assert_eq!(r.headers()["cache-control"], "no-store");
+
+        let r = app
+            .clone()
+            .oneshot(
+                Request::get("/.well-known/oauth-protected-resource")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_baseline_headers(
+            r.headers(),
+            API_CSP,
+            "/.well-known/oauth-protected-resource",
+        );
+
+        let r = app
+            .clone()
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_baseline_headers(r.headers(), ui::CSP, "/");
+        assert_eq!(r.headers()["cache-control"], "no-cache");
+
+        let r = app
+            .oneshot(
+                Request::get("/missing-asset.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_baseline_headers(r.headers(), API_CSP, "/missing-asset.js");
+    }
+}

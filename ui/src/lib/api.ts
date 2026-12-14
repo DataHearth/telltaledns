@@ -244,6 +244,8 @@ export const api = {
   queries: (q: Query) => get<S['QueryPage']>('/queries', q),
   explain: (q: { name: string; client?: string; qtype?: string }) => get<S['Explanation']>('/explain', q),
   listPresets: () => get<S['ListPreset'][]>('/presets/lists'),
+  // REQ: UPS-004 (ADR-281) — the installer's sets and the catalog's providers, as the upstreams to create.
+  upstreamPresets: () => get<S['UpstreamPresets']>('/presets/upstreams'),
   lists: () => get<S['Items_ListInfo']>('/lists'),
   groups: () => get<S['Items_GroupInfo']>('/groups'),
   // REQ: FLT-012 (T7.9) — the blockable services.
@@ -402,12 +404,20 @@ export const api = {
     }),
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
-  putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
+  // `ifMatch` (REQ: UPS-004): the configuration version the change is made on; the server refuses it if the configuration moved since.
+  putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string, ifMatch?: number) =>
     call<S['ConfigChange']>('PUT', `/${path}/${encodeURIComponent(name)}`, {
       body,
       query: { dryRun: dryRun || undefined, simulate: dryRun ? simulate : undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+      headers: dryRun ? {} : { 'idempotency-key': newKey(), ...(ifMatch === undefined ? {} : { 'if-match': `"${ifMatch}"` }) },
     }),
+  // REQ: UPS-004 (ADR-281) — the configuration version now (the ETag of a small read): the `If-Match` of the first change of a saved sequence.
+  configVersion: async () => {
+    const version = /^(?:W\/)?"?(\d+)"?$/.exec((await callFile('GET', '/rules', undefined)).headers.get('etag') ?? '')?.[1];
+    // An answer without a version cannot be written on: said as the other failure to read (no new message for a case a server never has).
+    if (version === undefined) throw new ApiError({ status: 0, code: 'unavailable', detail: t('cannot reach the server') });
+    return Number(version);
+  },
   deleteEntry: (path: EntryPath, name: string) =>
     call<S['ConfigChange']>('DELETE', `/${path}/${encodeURIComponent(name)}`, { headers: { 'idempotency-key': newKey() } }),
   deleteRule: (id: string) =>

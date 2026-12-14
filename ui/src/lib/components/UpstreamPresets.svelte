@@ -1,0 +1,332 @@
+<script lang="ts">
+  // REQ: UPS-004 (ADR-281) — the "Suggested upstreams" tab of the Upstream servers card: the installer's choices and the catalog's
+  // providers, previewed against what is stored and saved as explicit entries with the existing change routes (each upstream, then
+  // the group), every call with `If-Match`. The preview is worked out here (`lib/upstreamPresets.ts`); the server checks each write.
+  import { api, type S } from '../api';
+  import { num } from '../format';
+  import { can } from '../session.svelte';
+  import { GROUP, groupOf, groupPlan, rowsFor, upstreamBody, type GroupMode } from '../upstreamPresets';
+  import Drawer from './Drawer.svelte';
+  import ErrorNote from './ErrorNote.svelte';
+  import HelpButton from './HelpButton.svelte';
+  import KeepInGit from './KeepInGit.svelte';
+  import { tr } from '../i18n';
+  const { t } = tr('upstreamPresets');
+
+  // `onown`: the form for a server of the person's own; `onsaved`: something was stored (the page reads its lists again).
+  let { onown, onsaved }: { onown: () => void; onsaved: () => void } = $props();
+
+  // What is offered: one choice of the installer (`strategy` is its group strategy), or one provider (`strategy` null: it has a protocol to pick).
+  type Offer = { title: string; strategy: string | null; choices: S['UpstreamPresetProtocol'][] };
+  const ofSet = (s: S['UpstreamPresetSet']): Offer => ({ title: s.title, strategy: s.strategy, choices: [{ protocol: '', entries: s.entries }] });
+  const ofProvider = (p: S['UpstreamPresetProvider']): Offer => ({ title: p.name, strategy: null, choices: p.protocols });
+
+  let catalog = $state<S['UpstreamPresets'] | null>(null);
+  let loadError = $state<unknown>(null);
+  // Add buttons are an operator's, and not under a cluster whose configuration comes from Git (as on the Lists page).
+  let canAdd = $state(false);
+
+  // The catalog is read when the tab opens (this component is drawn only then).
+  $effect(() => {
+    void load();
+  });
+  async function load() {
+    try {
+      catalog = await api.upstreamPresets();
+      if (can('operator')) canAdd = (await api.cluster()).authority !== 'gitops';
+    } catch (e) {
+      loadError = e;
+    }
+  }
+
+  let chosen = $state<Offer | null>(null);
+  let protocol = $state('');
+  let choice = $state<GroupMode>('add');
+  let stored = $state<{ upstreams: S['ConfigEntry'][]; groups: S['ConfigEntry'][]; version: number } | null>(null);
+  let readError = $state<unknown>(null);
+  let busy = $state(false);
+  let saveError = $state<unknown>(null);
+  // What the last save did: the upstreams stored, whether the group was, what is left, and what to keep in Git.
+  let outcome = $state<{ saved: string[]; group: boolean; rest: string[]; groupLeft: boolean; failed: boolean; git: string } | null>(null);
+
+  function choose(p: Offer) {
+    chosen = p;
+    stored = null;
+    outcome = null;
+    saveError = null;
+    choice = 'add';
+    protocol = p.strategy === null ? (['tls', 'https', 'udp'].find((x) => p.choices.some((c) => c.protocol === x)) ?? p.choices[0]?.protocol ?? '') : '';
+    void read();
+  }
+
+  // A new choice leaves what the last save said behind: the preview is about the choice now made.
+  function fresh() {
+    outcome = null;
+    saveError = null;
+  }
+  function pick(m: GroupMode) {
+    choice = m;
+    fresh();
+  }
+
+  // What is stored now, with the configuration version it is at: the first write is made on that version.
+  async function read() {
+    readError = null;
+    try {
+      // The version first: a change made meanwhile makes the first write a refusal, never a write on what the preview did not show.
+      const version = await api.configVersion();
+      const [upstreams, groups] = await Promise.all([api.configEntries('upstream'), api.configEntries('upstream_group')]);
+      stored = { upstreams: upstreams.items, groups: groups.items, version };
+    } catch (e) {
+      readError = e;
+    }
+  }
+
+  const entries = $derived(chosen?.choices.find((c) => c.protocol === protocol)?.entries ?? []);
+  const rows = $derived(stored ? rowsFor(entries, stored.upstreams) : []);
+  const def = $derived(stored ? groupOf(stored.groups) : undefined);
+  // A group that is not there is created: "add" and "create" are one choice, named by whether the group exists.
+  const mode = $derived<GroupMode>(def ? (choice === 'create' ? 'add' : choice) : choice === 'none' ? 'none' : 'create');
+  const createdAs = $derived(chosen?.strategy ?? (entries.length > 1 ? 'fastest' : 'failover'));
+  const plan = $derived(stored ? groupPlan(rows, mode, def, createdAs) : null);
+  const toSave = $derived(rows.filter((r) => r.state !== 'there'));
+  const groupSaves = $derived(mode !== 'none' && !!plan?.changed);
+  const canSave = $derived(!!stored && !busy && !plan?.blocked && (toSave.length > 0 || groupSaves));
+
+  const protocolText = (p: string) => (p === 'tls' ? t('DNS over TLS') : p === 'https' ? t('DNS over HTTPS') : p === 'udp' ? t('Plain DNS (not encrypted)') : p);
+  const hostOf = (url: string) => {
+    try {
+      return new URL(url).hostname;
+    } catch {
+      return url;
+    }
+  };
+  const listed = (names: string[], group: boolean) => [...names, ...(group ? [t('the group {group}', { group: GROUP })] : [])].join(', ');
+
+  async function save() {
+    if (!stored || !plan || !canSave) return;
+    busy = true;
+    saveError = null;
+    outcome = null;
+    const names = toSave.map((r) => r.name);
+    const saved: string[] = [];
+    const git: string[] = [];
+    let group = false;
+    let version = stored.version;
+    try {
+      for (const r of toSave) {
+        const c = await api.putEntry('upstreams', r.name, upstreamBody(r.entry), false, undefined, version);
+        version = c.configVersion;
+        saved.push(r.name);
+        if (c.keepInGit) git.push(c.keepInGit);
+      }
+      if (groupSaves) {
+        // The group as it is after the upstreams: one changed meanwhile is a refusal below (its version moved), never overwritten.
+        const now = groupPlan(rows, mode, groupOf((await api.configEntries('upstream_group')).items), createdAs);
+        const c = await api.putEntry('upstream-groups', GROUP, now.body, false, undefined, version);
+        group = true;
+        if (c.keepInGit) git.push(c.keepInGit);
+      }
+      outcome = { saved, group, rest: [], groupLeft: false, failed: false, git: git.join('\n') };
+    } catch (e) {
+      saveError = e;
+      outcome = { saved, group, rest: names.filter((n) => !saved.includes(n)), groupLeft: groupSaves && !group, failed: true, git: git.join('\n') };
+    } finally {
+      busy = false;
+    }
+    if (saved.length || group) onsaved();
+    // The preview again, from what is stored now: what was saved reads "Already there", and the next try is made on the new version.
+    await read();
+  }
+</script>
+
+<ErrorNote error={loadError} />
+{#if catalog}
+  <div class="suggestions" data-testid="suggested-sets">
+    {#each catalog.sets as s (s.id)}
+      <div class="suggestion" data-testid="suggested-set">
+        <div class="suggestion-info">
+          <strong translate="no" id="up-set-{s.id}">{s.title}</strong>
+          <code class="small muted" translate="no">{s.strategy}: {s.entries.map((e) => e.name).join(', ')}</code>
+        </div>
+        {#if canAdd}
+          <div class="suggestion-actions"><button type="button" class="small" aria-describedby="up-set-{s.id}" onclick={() => choose(ofSet(s))}>{t('Choose')}</button></div>
+        {/if}
+      </div>
+    {/each}
+    <div class="suggestion" data-testid="suggested-own">
+      <div class="suggestion-info"><strong id="up-own">{t('Your own server')}</strong></div>
+      {#if canAdd}
+        <div class="suggestion-actions"><button type="button" class="small" aria-describedby="up-own" onclick={onown}>{t('Add')}</button></div>
+      {/if}
+    </div>
+  </div>
+  <h3 class="small">{t('All providers')}<HelpButton id="suggested-upstreams" /></h3>
+  <div class="suggestions" data-testid="suggested-providers">
+    {#each catalog.providers as p (p.id)}
+      <div class="suggestion" data-testid="suggested-provider">
+        <div class="suggestion-info">
+          <strong translate="no" id="up-prov-{p.id}">{p.name}</strong>
+          {#if /^https?:\/\//.test(p.homepage)}<a class="small" href={p.homepage} target="_blank" rel="noopener noreferrer" translate="no">{hostOf(p.homepage)}</a>{/if}
+        </div>
+        {#if canAdd}
+          <div class="suggestion-actions"><button type="button" class="small" aria-describedby="up-prov-{p.id}" onclick={() => choose(ofProvider(p))}>{t('Choose')}</button></div>
+        {/if}
+      </div>
+    {/each}
+  </div>
+{/if}
+
+{#if chosen}
+  <Drawer title={chosen.title} onclose={() => (chosen = null)}>
+    <div class="form" data-testid="suggested-drawer" aria-busy={busy}>
+      {#if chosen.strategy === null}
+        <fieldset class="choices" data-testid="suggested-protocol">
+          <legend>{t('Protocol')}</legend>
+          {#each chosen.choices as c (c.protocol)}
+            <label><input type="radio" name="up-protocol" value={c.protocol} bind:group={protocol} onchange={fresh} /> {protocolText(c.protocol)}</label>
+          {/each}
+        </fieldset>
+      {/if}
+      <ErrorNote error={readError} />
+      {#if stored}
+        <fieldset class="choices" data-testid="suggested-group-choice">
+          <legend>{t('Use them in')}</legend>
+          {#if def}
+            <label><input type="radio" name="up-group" checked={mode === 'add'} onchange={() => pick('add')} /> {t('Add to the members of {group}', { group: GROUP })}</label>
+            <label><input type="radio" name="up-group" checked={mode === 'replace'} onchange={() => pick('replace')} /> {t('Replace the members of {group}', { group: GROUP })}</label>
+          {:else}
+            <label><input type="radio" name="up-group" checked={mode === 'create'} onchange={() => pick('create')} /> {t('Create the group {group}', { group: GROUP })}</label>
+          {/if}
+          <label><input type="radio" name="up-group" checked={mode === 'none'} onchange={() => pick('none')} /> {t('No group')}</label>
+        </fieldset>
+        <ul class="rows" data-testid="suggested-preview">
+          {#each rows as r (r.entry.name)}
+            <li data-testid="suggested-row" data-state={r.state}>
+              <div>
+                <strong translate="no">{r.name}</strong>
+                {#if r.state === 'new'}<span class="badge ok" data-testid="suggested-chip">{t('New')}</span>
+                {:else if r.state === 'there'}<span class="badge" data-testid="suggested-chip">{t('Already there')}</span>
+                {:else}<span class="badge warn" data-testid="suggested-chip">{t('Changes {name}', { name: r.name })}</span>{/if}
+              </div>
+              <code class="small address" translate="no">
+                {#if r.old}<span class="old" data-testid="suggested-old">{r.old.url}{r.old.tls ? ` (${r.old.tls})` : ''}</span><span class="then" aria-hidden="true">→</span>{/if}{r.entry.url}{#if r.entry.tls_server_name}<span class="muted sni">({r.entry.tls_server_name})</span>{/if}
+              </code>
+            </li>
+          {/each}
+        </ul>
+        {#if plan && mode !== 'none'}
+          <p class="small" data-testid="suggested-group"><strong translate="no">{GROUP}</strong> <span class="muted" translate="no">{plan.strategy}: {plan.members.join(', ')}</span></p>
+        {/if}
+      {/if}
+      <div role="status" aria-live="polite" class="status" data-testid="suggested-status">
+        {#if plan?.blocked}
+          <p class="notice bad small" data-testid="suggested-blocked">
+            {#if plan.blocked.kind === 'fanout'}
+              {t('The group {group} has strategy parallel and asks {need} members at once, but would be left with {have}.', { group: GROUP, need: num(plan.blocked.need), have: num(plan.blocked.have) })}
+            {:else}
+              {t('A backup of the group {group} cannot also be a member: {names}.', { group: GROUP, names: plan.blocked.names.join(', ') })}
+            {/if}
+          </p>
+        {/if}
+        {#if outcome}
+          <p class="notice small {outcome.failed ? 'bad' : 'ok'}" data-testid={outcome.failed ? 'suggested-partial' : 'suggested-saved'}>
+            {#if outcome.saved.length || outcome.group}{t('Saved: {saved}.', { saved: listed(outcome.saved, outcome.group) })}{/if}
+            {#if outcome.failed}{t('Not saved: {rest}.', { rest: listed(outcome.rest, outcome.groupLeft) })}{/if}
+          </p>
+        {/if}
+      </div>
+      <ErrorNote error={saveError} />
+      {#if outcome?.git}<KeepInGit toml={outcome.git} />{/if}
+      <div class="row"><button type="button" class="primary" disabled={!canSave} onclick={save}>{t('Add')}</button></div>
+    </div>
+  </Drawer>
+{/if}
+
+<style>
+  .suggestions {
+    display: grid;
+  }
+  .suggestion {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px 16px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .suggestion:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .suggestion-info {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .suggestion-info code {
+    overflow-wrap: anywhere;
+  }
+  .suggestion-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  h3 {
+    margin-block: 16px 4px;
+  }
+  .form {
+    display: grid;
+    gap: 12px;
+  }
+  .choices {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 12px 10px;
+    display: grid;
+    gap: 6px;
+    margin: 0;
+  }
+  .choices label {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .rows {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .rows li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 2px 16px;
+    padding-block: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .address {
+    overflow-wrap: anywhere;
+  }
+  .old {
+    text-decoration: line-through;
+  }
+  .then {
+    margin-inline: 0.6ch;
+  }
+  .sni {
+    margin-inline-start: 0.6ch;
+  }
+  .status p {
+    margin: 0 0 8px;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+  }
+</style>

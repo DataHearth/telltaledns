@@ -2598,6 +2598,9 @@
     ["{n} queries · {share} of what's shown","{n} 条查询 · 占当前显示内容的 {share}"],
     ["{n} queries · {share} of what's shown· +{delta} in the last {secs} s","{n} 条查询 · 占当前显示内容的 {share} · 最近 {secs} 秒 +{delta}"]
   ],
+  "upstreamPresets": [
+    ["This cluster's configuration comes from Git, so nothing is added from this tab. To use one of these, add it to the configuration in your Git repository.","本集群的配置来自 Git，因此不会通过此选项卡添加任何内容。若要使用其中某一项，请将其添加到你的 Git 仓库的配置中。"]
+  ],
   "upstreams": [
     ["A different response code (SERVFAIL, REFUSED, ...).","响应码不同（SERVFAIL、REFUSED……）。"],
     ["Address","地址"],

@@ -19,7 +19,7 @@
 | Groups | `/groups` CRUD, `/groups/{id}/pause` (POST `{minutes}`), `/groups/{id}/schedules` |
 | Lists | `/lists` CRUD, `POST /lists/refresh`, `/lists/{id}/stats`, `/lists/overlap` |
 | Rules | `/rules` (manual allow/deny, regex), bulk import/export |
-| Upstreams | `/upstreams`, `/upstream-groups`, `/routes`, `/upstreams/presets`, `/upstreams/{id}/health`, `POST /upstreams/test` (run a query through a candidate upstream) |
+| Upstreams | `/upstreams`, `/upstream-groups`, `/routes`, `GET /presets/upstreams` (the installer's sets and the catalog's providers as the entries to create, `config:read`; not `/upstreams/presets`, which an upstream named `presets` would shadow: ADR-281), `/upstreams/{id}/health`, `POST /upstreams/test` (run a query through a candidate upstream) |
 | Local DNS | `/records`, `/zones`, `/rewrites`, `/safesearch`, `/services` |
 | Cache | `GET /cache/stats`, `POST /cache/flush` (`{name?, subtree?}`) |
 | Blocking | `POST /blocking/pause`, `POST /blocking/resume` (global) |

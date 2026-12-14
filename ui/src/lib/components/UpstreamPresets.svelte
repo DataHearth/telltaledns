@@ -25,6 +25,8 @@
   let loadError = $state<unknown>(null);
   // Add buttons are an operator's, and not under a cluster whose configuration comes from Git (as on the Lists page).
   let canAdd = $state(false);
+  // An operator under such a cluster is told so (a viewer's reason is the role, not Git). False until the authority is read: no flash on other clusters.
+  let fromGit = $state(false);
 
   // The catalog is read when the tab opens (this component is drawn only then).
   $effect(() => {
@@ -33,7 +35,11 @@
   async function load() {
     try {
       catalog = await api.upstreamPresets();
-      if (can('operator')) canAdd = (await api.cluster()).authority !== 'gitops';
+      if (can('operator')) {
+        const git = (await api.cluster()).authority === 'gitops';
+        canAdd = !git;
+        fromGit = git;
+      }
     } catch (e) {
       loadError = e;
     }
@@ -162,6 +168,9 @@
 
 <ErrorNote error={loadError} />
 {#if catalog}
+  {#if fromGit}
+    <p class="notice warn small git-note" role="note" data-testid="suggested-git-note">{t("This cluster's configuration comes from Git, so nothing is added from this tab. To use one of these, add it to the configuration in your Git repository.")}</p>
+  {/if}
   <div class="suggestions" data-testid="suggested-sets">
     {#each catalog.sets as s (s.id)}
       <div class="suggestion" data-testid="suggested-set">
@@ -267,6 +276,9 @@
 {/if}
 
 <style>
+  .git-note {
+    margin: 0 0 8px;
+  }
   .suggestions {
     display: grid;
   }

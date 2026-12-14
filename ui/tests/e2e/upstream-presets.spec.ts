@@ -56,10 +56,12 @@ type World = {
   fail: Record<string, ReturnType<typeof problem> | 'network'>;
   /** A write (by its path) that waits for `open` before it is answered: a save that is still running. */
   gate: { path: string; open: Promise<void> } | null;
+  /** The read of `/cluster` (the configuration source) waits for this before it is answered. */
+  clusterGate: Promise<void> | null;
 };
 const world = (o: Partial<World> = {}): World => ({
   role: 'operator', authority: 'api', version: 7, upstreams: {}, groups: { default: { members: ['a', 'b'], strategy: 'failover' } }, puts: [], upstreamReads: 0, latencyReads: 0,
-  refuse: null, log: [], fail: {}, gate: null, ...o,
+  refuse: null, log: [], fail: {}, gate: null, clusterGate: null, ...o,
 });
 
 const problem = (status: number, code: string, detail: string, hint?: string) => ({ status, json: { type: 'about:blank', title: detail, status, code, detail, ...(hint ? { hint } : {}) } });
@@ -74,7 +76,10 @@ async function serve(page: Page, w: World) {
     if (path === '/auth/status') {
       return route.fulfill({ json: { user: { username: 'someone', role: w.role }, authenticated: true, setupRequired: false, oidc: [], csrfToken: 'test' } });
     }
-    if (path === '/cluster') return route.fulfill({ json: { authority: w.authority } });
+    if (path === '/cluster') {
+      if (w.clusterGate) await w.clusterGate;
+      return route.fulfill({ json: { authority: w.authority } });
+    }
     if (path === '/presets/upstreams') return route.fulfill({ json: CATALOG });
     // Any read that carries the version as its ETag.
     if (path === '/rules') return route.fulfill({ json: { items: [] }, headers: { etag: `"${w.version}"` } });
@@ -118,6 +123,7 @@ async function openTab(page: Page): Promise<Locator> {
   return panel;
 }
 
+const GIT_NOTE = "This cluster's configuration comes from Git, so nothing is added from this tab. To use one of these, add it to the configuration in your Git repository.";
 const choose = (panel: Locator, card: 'suggested-set' | 'suggested-provider', text: string) =>
   panel.getByTestId(card).filter({ hasText: text }).getByRole('button', { name: 'Choose' }).click();
 const row = (page: Page, name: string) => page.getByTestId('suggested-row').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
@@ -125,8 +131,16 @@ const addButton = (page: Page) => page.getByRole('dialog').getByRole('button', {
 
 for (const scenario of ['viewer', 'gitops'] as const) {
   test(`ups_004 suggested upstreams: ${scenario} sees the choices and no buttons`, async ({ page }) => {
-    await serve(page, world(scenario === 'viewer' ? { role: 'viewer' } : { authority: 'gitops' }));
+    // Both on a cluster whose configuration comes from Git: the viewer's reason for no button is the role, so only the operator is told about Git.
+    await serve(page, world(scenario === 'viewer' ? { role: 'viewer', authority: 'gitops' } : { authority: 'gitops' }));
     const panel = await openTab(page);
+    // An operator under Git is told why there is no button; a viewer is not (the role is the reason).
+    const note = panel.getByTestId('suggested-git-note');
+    if (scenario === 'gitops') {
+      await expect(note).toBeVisible();
+      await expect(note).toHaveAttribute('role', 'note');
+      await expect(note).toHaveText(GIT_NOTE);
+    }
     await expect(panel.getByTestId('suggested-set')).toHaveCount(CATALOG.sets.length);
     await expect(panel.getByText('Alpha and Beta (over TLS)', { exact: true })).toBeVisible();
     await expect(panel.getByTestId('suggested-own')).toContainText('Your own server');
@@ -134,13 +148,37 @@ for (const scenario of ['viewer', 'gitops'] as const) {
     await expect(panel.getByText('Delta DNS', { exact: true })).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Choose' })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0);
+    if (scenario === 'viewer') await expect(note).toHaveCount(0);
   });
 }
+
+test('ups_004 the note about Git is drawn only once the configuration source is known to be Git', async ({ page }) => {
+  let release!: () => void;
+  const w = world({ authority: 'gitops', clusterGate: new Promise<void>((r) => (release = r)) });
+  await serve(page, w);
+  await page.goto('/#/upstreams');
+  const editor = page.getByTestId('editor-upstream');
+  // The request for the configuration source is made when the tab opens: wait for it, so the absence below is checked while it is unanswered.
+  const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/cluster');
+  await editor.getByTestId('tab-suggested').click();
+  const panel = editor.getByTestId('tabpanel-suggested');
+  // The catalog is there and the configuration source is asked for but not answered yet: neither the note nor a button is drawn.
+  await expect(panel.getByTestId('suggested-set').first()).toBeVisible();
+  await asked;
+  await expect(panel.getByTestId('suggested-git-note')).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Choose' })).toHaveCount(0);
+  release();
+  await expect(panel.getByTestId('suggested-git-note')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Choose' })).toHaveCount(0);
+});
 
 test('ups_004 choosing a set previews its exact entries and the group, and saving calls each upstream then the group with If-Match', async ({ page }) => {
   const w = world({ groups: { default: { members: ['a', 'b'], strategy: 'failover', backup: ['keep'], parallel_fanout: 3, node_only: false } } });
   await serve(page, w);
   const panel = await openTab(page);
+  // An operator on a cluster whose configuration is not from Git gets the buttons (so the source is known) and no note.
+  await expect(panel.getByRole('button', { name: 'Choose' }).first()).toBeVisible();
+  await expect(panel.getByTestId('suggested-git-note')).toHaveCount(0);
   await choose(panel, 'suggested-set', 'Alpha and Beta');
   const dialog = page.getByRole('dialog', { name: 'Alpha and Beta (over TLS)' });
   await expect(dialog).toBeVisible();

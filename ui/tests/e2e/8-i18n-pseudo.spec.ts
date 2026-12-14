@@ -301,6 +301,22 @@ test('api_012 pseudo locale leaves no literal text: suggested upstreams, the tab
   await clean(page, sent);
 });
 
+// REQ: UPS-004 — under a cluster whose configuration comes from Git the tab says so (and has no buttons), in the pseudo locale too.
+test('api_012 pseudo locale leaves no literal text: the suggested upstreams tab under Git', async ({ page }) => {
+  const sent = await watch(page);
+  declare('failover: router');
+  await page.route('**/api/v1/presets/upstreams', (r) => r.fulfill({ json: SUGGESTED }));
+  await signIn(page);
+  // After the sign-in: the dashboard reads the whole cluster view, which this answer is not.
+  await page.route('**/api/v1/cluster', (r) => r.fulfill({ json: { authority: 'gitops' } }));
+  await open(page, '/upstreams', '[data-testid="entry-row"]');
+  await page.getByTestId('tab-suggested').click();
+  await expect(page.getByTestId('suggested-git-note')).toBeVisible();
+  await expect(page.getByTestId('suggested-set').first().getByRole('button')).toHaveCount(0);
+  expect(await leftovers(page), 'the tab under Git').toEqual([]);
+  await clean(page, sent);
+});
+
 test('api_012 pseudo locale leaves no literal text: cluster', async ({ page }) => {
   const sent = await watch(page);
   await page.route('**/api/v1/cluster', (r) => r.fulfill({ json: CLUSTER }));

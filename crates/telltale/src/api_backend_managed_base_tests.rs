@@ -4975,3 +4975,243 @@ fn obs_015_the_start_up_and_the_reload_put_their_configuration_in_force_through_
         );
     }
 }
+
+/// REQ: UPS-004, API-002 (ADR-281) — a suggested set is saved by the calls the web UI makes, one
+/// after the other, each with `If-Match` set to the version the last answer gave: each upstream of
+/// the set (`PUT /upstreams/{name}`), then the group as it is now, read again from `config/entries`,
+/// with the new members (`PUT /upstream-groups/{name}`). What results is explicit entries (the set's
+/// ID is stored nowhere) and a group that keeps its other keys; repeating the upstream calls changes
+/// nothing; a stale `If-Match` is refused with 412 and stores nothing.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one story: upstreams, group, repeat, stale write
+async fn ups_004_a_suggested_set_is_saved_by_the_calls_the_web_ui_makes() {
+    use telltale_api::model::UpstreamPresetEntry;
+    use telltale_api::problem::Code;
+
+    let n = Node::standalone(config(WITH_BACKUP));
+    let presets = n.api.upstream_presets().unwrap();
+    let set = presets
+        .sets
+        .iter()
+        .find(|s| s.id == "cloudflare-tls")
+        .unwrap();
+    let names: Vec<&str> = set.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["cloudflare", "cloudflare-2"]);
+    let put = |kind: ManagedKind, name: &str, body: serde_json::Value, expect: u64| ManagedWrite {
+        kind,
+        name: name.to_owned(),
+        body: Some(body),
+        dry_run: false,
+        expect: Some(expect),
+        by: "tests".to_owned(),
+        simulate: None,
+        by_admin: true,
+    };
+    // The body of `PUT /upstreams/{name}`: the entry without its name.
+    let body = |e: &UpstreamPresetEntry| {
+        let mut b = serde_json::to_value(e).unwrap();
+        b.as_object_mut().unwrap().remove("name");
+        b
+    };
+    let rows = |kind: &str| -> Vec<(String, String)> {
+        n.auth
+            .state()
+            .managed(kind)
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.name, m.body))
+            .collect()
+    };
+
+    // 1. Each upstream, with the version the last answer gave.
+    let start = n.version();
+    let mut version = start;
+    for e in &set.entries {
+        let c = n
+            .api
+            .write_managed(put(ManagedKind::Upstream, &e.name, body(e), version))
+            .await
+            .unwrap();
+        assert!(c.applied && c.before.is_none(), "{} is new: {c:?}", e.name);
+        assert!(c.config_version > version, "{} moves the version", e.name);
+        version = c.config_version;
+    }
+
+    // 2. The group as it is now, with the new members after the old ones.
+    let mut group = n
+        .api
+        .config_entries(Some("upstream_group"))
+        .into_iter()
+        .find(|g| g.name == "default")
+        .and_then(|g| g.definition)
+        .unwrap();
+    assert_eq!(group["backup"], json!(["pub"]));
+    let members = json!(["a", "b", "cloudflare", "cloudflare-2"]);
+    let mut expected = group.clone();
+    expected["members"] = members.clone();
+    group["members"] = members;
+    let c = n
+        .api
+        .write_managed(put(ManagedKind::UpstreamGroup, "default", group, version))
+        .await
+        .unwrap();
+    assert!(c.applied, "{c:?}");
+    version = c.config_version;
+    assert_eq!(n.version(), version);
+
+    // The configuration in effect: the entries as the set says, the group with its other keys.
+    let run = n.running();
+    let default = run
+        .upstream_group
+        .iter()
+        .find(|g| g.name.as_str() == "default")
+        .unwrap();
+    assert_eq!(serde_json::to_value(default).unwrap(), expected);
+    for e in &set.entries {
+        let u = run
+            .upstream
+            .iter()
+            .find(|u| u.name.as_str() == e.name)
+            .unwrap();
+        assert_eq!(u.url.as_str(), e.url);
+        assert_eq!(
+            u.tls_server_name
+                .as_ref()
+                .map(telltale_config::SafeString::as_str),
+            e.tls_server_name.as_deref()
+        );
+    }
+    // Explicit entries: nothing stored says which set they came from.
+    for (name, stored) in rows("upstream").into_iter().chain(rows("upstream_group")) {
+        assert!(!stored.contains(&set.id), "{name}: {stored}");
+    }
+
+    // 3. The same upstream calls again, with the current version, leave everything as it was.
+    let (stored, in_effect) = (
+        rows("upstream"),
+        serde_json::to_value(&run.upstream).unwrap(),
+    );
+    for e in &set.entries {
+        let c = n
+            .api
+            .write_managed(put(ManagedKind::Upstream, &e.name, body(e), n.version()))
+            .await
+            .unwrap();
+        assert!(c.applied, "{c:?}");
+        assert_eq!(c.before, c.after, "{} is as it was", e.name);
+    }
+    assert_eq!(rows("upstream"), stored);
+    let again = n.running();
+    assert_eq!(serde_json::to_value(&again.upstream).unwrap(), in_effect);
+    let default = again
+        .upstream_group
+        .iter()
+        .find(|g| g.name.as_str() == "default")
+        .unwrap();
+    assert_eq!(serde_json::to_value(default).unwrap(), expected);
+
+    // 4. A stale `If-Match`, on an upstream and on the group: 412, nothing stored.
+    let (now, stored) = (n.version(), (rows("upstream"), rows("upstream_group")));
+    for (kind, name, definition) in [
+        (ManagedKind::Upstream, "cloudflare", body(&set.entries[0])),
+        (ManagedKind::UpstreamGroup, "default", expected.clone()),
+    ] {
+        let e = n
+            .api
+            .write_managed(put(kind, name, definition, start))
+            .await
+            .unwrap_err();
+        assert_eq!((e.code, e.status), (Code::VersionConflict, 412), "{e:?}");
+    }
+    assert_eq!(n.version(), now);
+    assert_eq!((rows("upstream"), rows("upstream_group")), stored);
+}
+
+/// REQ: UPS-004 (ADR-281) — the real backend answers with the catalog: the installer's eight sets
+/// in menu order, as written; and the providers that need no ID of the person's own (23 of the 25
+/// presets), each with the protocols it offers (TLS, HTTPS, plain DNS) and the entries
+/// `Preset::expand` makes, as JSON of the shape the web UI reads.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one answer read whole: the sets, then a provider, then the rest
+async fn ups_004_the_backend_answers_with_the_catalog() {
+    let n = Node::standalone(config(WITH_BACKUP));
+    let presets = n.api.upstream_presets().unwrap();
+    let ids: Vec<&str> = presets.sets.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "cloudflare-quad9-tls",
+            "cloudflare-tls",
+            "quad9-tls",
+            "google-tls",
+            "mullvad-tls",
+            "adguard-tls",
+            "cloudflare-quad9-plain",
+            "alidns-dnspod"
+        ]
+    );
+    let choices: Vec<u8> = presets.sets.iter().map(|s| s.installer_choice).collect();
+    assert_eq!(choices, [1, 2, 3, 4, 5, 6, 7, 9]);
+    let json_of = serde_json::to_value(&presets).unwrap();
+    assert_eq!(
+        json_of["sets"][0],
+        json!({
+            "id": "cloudflare-quad9-tls",
+            "title": "Cloudflare and Quad9, encrypted (DNS over TLS), whichever is faster",
+            "installerChoice": 1,
+            "strategy": "fastest",
+            "entries": [
+                {"name": "cloudflare", "url": "tls://1.1.1.1:853",
+                 "tls_server_name": "cloudflare-dns.com"},
+                {"name": "quad9", "url": "tls://9.9.9.9:853",
+                 "tls_server_name": "dns.quad9.net"}
+            ]
+        })
+    );
+    // The set of one member is `failover`, as the installer writes it; one with a host name has
+    // its bootstrap servers.
+    assert_eq!(json_of["sets"][4]["strategy"], "failover");
+    assert_eq!(
+        json_of["sets"][7]["entries"][2],
+        json!({"name": "tencent", "url": "tls://dot.pub:853", "bootstrap": ["119.29.29.29"]})
+    );
+
+    assert_eq!(presets.providers.len(), 23);
+    let provider = |id: &str| presets.providers.iter().find(|p| p.id == id);
+    assert!(provider("nextdns").is_none() && provider("controld").is_none());
+    assert_eq!(
+        serde_json::to_value(provider("quad9").unwrap()).unwrap(),
+        json!({
+            "id": "quad9",
+            "name": "Quad9 (filtered, DNSSEC)",
+            "homepage": "https://quad9.net/",
+            "filtering": "malware",
+            "dnssec": true,
+            "ecs": false,
+            "protocols": [
+                {"protocol": "tls", "entries": [
+                    {"name": "quad9-tls-1", "url": "tls://9.9.9.9",
+                     "tls_server_name": "dns.quad9.net"},
+                    {"name": "quad9-tls-2", "url": "tls://149.112.112.112",
+                     "tls_server_name": "dns.quad9.net"}]},
+                {"protocol": "https", "entries": [
+                    {"name": "quad9-https-1", "url": "https://dns.quad9.net/dns-query",
+                     "bootstrap": ["9.9.9.9", "149.112.112.112"]}]},
+                {"protocol": "udp", "entries": [
+                    {"name": "quad9-udp-1", "url": "udp://9.9.9.9"},
+                    {"name": "quad9-udp-2", "url": "udp://149.112.112.112"}]}
+            ]
+        })
+    );
+    // A provider with plain DNS only offers that; one without it offers the encrypted two.
+    let protocols = |id: &str| -> Vec<String> {
+        provider(id)
+            .unwrap()
+            .protocols
+            .iter()
+            .map(|p| p.protocol.clone())
+            .collect()
+    };
+    assert_eq!(protocols("alidns"), ["udp"]);
+    assert_eq!(protocols("mullvad"), ["tls", "https"]);
+}

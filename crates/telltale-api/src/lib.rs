@@ -743,6 +743,13 @@ pub trait Backend: Send + Sync + 'static {
     fn services(&self) -> Vec<crate::model::ServiceInfo> {
         Vec::new()
     }
+    /// REQ: UPS-004 (ADR-281) — the suggested upstreams: the installer's sets and the catalog's
+    /// providers, as the entries to create. Compiled in, so the same on every node.
+    fn upstream_presets(&self) -> Result<model::UpstreamPresets, Problem> {
+        Err(Problem::unavailable(
+            "suggested upstreams aren't available on this node",
+        ))
+    }
     /// REQ: OPS-004 (ADR-046) — checks the signed release index now instead of waiting for the
     /// daily check, and returns the new status. At most one check a minute: sooner, the
     /// current status comes back without a fetch.
@@ -1294,6 +1301,7 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .route("/api/v1/queries/stream", get(queries_stream))
         .route("/api/v1/explain", get(explain))
         .route("/api/v1/presets/lists", get(list_presets))
+        .route("/api/v1/presets/upstreams", get(upstream_presets))
         .route("/api/v1/lists", get(lists))
         .route("/api/v1/groups", get(groups))
         .route("/api/v1/services", get(services))
@@ -1512,7 +1520,7 @@ async fn fallback(
     paths(
         system_info, system_health, health_overview::health_overview, system_probes, system_interfaces, maintenance_api::start, maintenance_api::end, update_api::node_update_status, update_api::node_update_request, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, failover_test_api::start, failover_test_api::end, failover_test_api::status, upstream_checks, shadow_lists, overblocking, update_check, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries,
         queries_stream,
-        explain, lists, list_presets, groups, services, clients, upstreams,
+        explain, lists, list_presets, upstream_presets, groups, services, clients, upstreams,
         auth::routes::status, auth::routes::setup, auth::routes::login, auth::routes::logout,
         auth::routes::get_me, auth::routes::change_password, auth::routes::totp_setup,
         auth::routes::totp_enable, auth::routes::totp_disable, auth::routes::list_tokens, auth::routes::token_scopes,
@@ -1525,7 +1533,7 @@ async fn fallback(
         config_api::put_forward, config_api::delete_forward
     ),
     components(schemas(
-        Problem, problem::Code, model::NodeUpdate, model::NodeUpdateRequest, model::NodeUpdatePending, model::NodeUpdateRun, model::NodeUpdateHeld, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::AnswerRecord, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow,
+        Problem, problem::Code, model::NodeUpdate, model::NodeUpdateRequest, model::NodeUpdatePending, model::NodeUpdateRun, model::NodeUpdateHeld, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::AnswerRecord, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, plans::Plan, model::ServiceInfo, model::UpstreamPresets, model::UpstreamPresetSet, model::UpstreamPresetProvider, model::UpstreamPresetProtocol, model::UpstreamPresetEntry, PromoteRequest, model::PromotePlan, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow,
         TailDropped,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,
         ExplainLine, ExplainRoute, ListPreset, ListInfo, GroupInfo, ClientInfo, ClientInput, ClientChange, LocalName, RecordInput, RecordsInput, ForwardInfo, ForwardInput, ConfigChange, model::SettingsImport, model::SettingsImportEntry, AnomalyFinding, model::AnomalyAckInfo, model::AnomalyAckRequest, model::AnomalyAckResult, model::Annotation, model::AnnotationPage, model::NoteRequest, model::Health, model::HealthReason, health_overview::OverviewAnswer, health_overview::HealthOverview, health_overview::HealthSummary, health_overview::SummaryEvent, health_overview::SummaryText, health_overview::Coded, health_overview::CodedParam, health_overview::OverviewStatus, health_overview::OverviewIncident, health_overview::OverviewSignals, health_overview::ResolutionSignal, health_overview::LatencySignal, health_overview::NodesSignal, health_overview::UpstreamsSignal, health_overview::ClientsSignal, health_overview::OverviewSeries, health_overview::CauseSeries, health_overview::NodeRow, health_overview::NodeRun, health_overview::UpstreamRow, health_overview::OverviewEvent, health_overview::OverviewCheck, health_overview::MissingNode, model::NodeMaintenance, model::MaintenanceRequest, model::MaintenanceResult, model::DrillAll, model::DrillTargets, model::DrillRequest, model::DrillMode, model::DrillCheck, model::DrillTargetDevice, model::DrillStart, model::ActiveDrill, model::DrillDevice, model::DrillNodeCount, model::DrillSummary, model::DrillReport, model::DrillPage, model::AffinityNode, model::AffinityRow, model::AffinityPage, model::FailoverTestRequest, model::FailoverTestCheck, model::FailoverTestStart, model::FailoverTestProbe, model::ActiveFailoverTest, model::FailoverTestUpstream, model::FailoverTestResult, model::FailoverTestState, model::GuardReadings, model::ClusterPin, model::ClusterRollout, model::RolloutFailure, model::RolloutNode, model::RolloutStatus, model::ClusterVersion, model::ClusterVersions, model::PinRequest, model::RolloutAction, model::NodeRemoval, model::SupportPackageRequest, model::DeviceIdentity, model::IdentityEvidence, model::WorkloadEvidence, model::ExplainWorkload, model::WorkloadInfo, model::WorkloadPod, model::WorkloadPage, model::KubernetesStatus, model::MatchedDomain, model::IdentityRunnerUp, model::Simulation, model::SimulatedClass, model::SimulatedName, model::SimulatedDevice, model::SimulatedGroup, model::SimulateRequest, model::SloStatus, attribution::SloAttribution, attribution::AttributionBudget, attribution::AttributionPoint, attribution::AttributionRow, attribution::AttributionCoverage, heatmap::Heatmap, flow::QueryFlow, flow::FlowNode, flow::FlowLink, compare::NodeCompare, compare::NodeNumbers, compare::NodeSeries, compare::NodeFinding, rhythm_api::ClientRhythm, rhythm_api::RhythmDomain, timeline::DeviceTimeline, timeline::TimelineLane, timeline::TimelineEvent, latency_heatmap::LatencyHeatmap, latency_heatmap::LatencyExemplar, latency_heatmap::LatencyExemplars, model::SloObjective, model::SloBurn, model::ProbeResult, model::NetworkInterface, model::UpstreamChecks, model::UpstreamQuality, model::EdeCount, model::UpstreamDisagreement, model::ShadowListStats, model::NameCount, model::OverblockSuspect, NewDomain, VqlogResult, VqlogCost, ZoneInfo, model::RewriteInfo, model::AlertsStatus, model::FiringAlert, model::AlertDelivery, model::AlertTest, model::CheckResult, model::ListNowResult, ListShare, DhcpLease, model::DhcpLeasePush, model::DhcpLeaseIn, model::DhcpLeasePushed, UpstreamInfo, Step, TopKind,
@@ -2395,6 +2403,20 @@ async fn list_presets() -> Result<Json<Vec<ListPreset>>, Problem> {
     toml::from_str::<Catalog>(include_str!("../../../presets/lists.toml"))
         .map(|c| Json(c.list))
         .map_err(|e| Problem::internal(format!("invalid built-in list catalog: {e}")))
+}
+
+/// Suggested upstreams.
+///
+/// The upstream servers the guided installer offers, as sets with its own wording, and the public
+/// resolvers of the built-in catalog by protocol (`tls`, `https`, `udp`), each as the entries to
+/// create: a name and the body of `PUT /api/v1/upstreams/{name}`. Nothing is stored by this call;
+/// a set is applied by sending its entries to the upstream routes and then the group.
+#[utoipa::path(get, path = "/api/v1/presets/upstreams", tag = "config",
+    responses((status = 200, body = model::UpstreamPresets, description = "The suggested sets and providers.")))]
+async fn upstream_presets(
+    State(b): State<Shared>,
+) -> Result<Json<model::UpstreamPresets>, Problem> {
+    b.upstream_presets().map(Json)
 }
 
 /// Filter lists and their download state.

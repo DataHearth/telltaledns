@@ -43,9 +43,77 @@ fn fake_finding_id() -> String {
 
 const NOW: u64 = 1_791_072_000;
 
+/// REQ: UPS-004 (ADR-281) — the suggested upstreams the fake answers with: one set and one provider,
+/// in the shape of the real catalog (a TLS address with its certificate name, a host name with its
+/// bootstrap servers, plain DNS with none).
+fn fake_upstream_presets() -> crate::model::UpstreamPresets {
+    use crate::model::{
+        UpstreamPresetEntry as Entry, UpstreamPresetProtocol as Protocol, UpstreamPresetProvider,
+        UpstreamPresetSet,
+    };
+    let entry = |name: &str, url: &str, tls: Option<&str>, bootstrap: &[&str]| Entry {
+        name: name.to_owned(),
+        url: url.to_owned(),
+        tls_server_name: tls.map(str::to_owned),
+        bootstrap: bootstrap.iter().map(|b| (*b).to_owned()).collect(),
+    };
+    crate::model::UpstreamPresets {
+        sets: vec![UpstreamPresetSet {
+            id: "cloudflare-quad9-tls".into(),
+            title: "Cloudflare and Quad9, encrypted (DNS over TLS), whichever is faster".into(),
+            installer_choice: 1,
+            strategy: "fastest".into(),
+            entries: vec![
+                entry(
+                    "cloudflare",
+                    "tls://1.1.1.1:853",
+                    Some("cloudflare-dns.com"),
+                    &[],
+                ),
+                entry("quad9", "tls://9.9.9.9:853", Some("dns.quad9.net"), &[]),
+            ],
+        }],
+        providers: vec![UpstreamPresetProvider {
+            id: "quad9".into(),
+            name: "Quad9 (filtered, DNSSEC)".into(),
+            homepage: "https://quad9.net/".into(),
+            filtering: "malware".into(),
+            dnssec: true,
+            ecs: false,
+            protocols: vec![
+                Protocol {
+                    protocol: "tls".into(),
+                    entries: vec![entry(
+                        "quad9-tls-1",
+                        "tls://9.9.9.9",
+                        Some("dns.quad9.net"),
+                        &[],
+                    )],
+                },
+                Protocol {
+                    protocol: "https".into(),
+                    entries: vec![entry(
+                        "quad9-https-1",
+                        "https://dns.quad9.net/dns-query",
+                        None,
+                        &["9.9.9.9", "149.112.112.112"],
+                    )],
+                },
+                Protocol {
+                    protocol: "udp".into(),
+                    entries: vec![entry("quad9-udp-1", "udp://9.9.9.9", None, &[])],
+                },
+            ],
+        }],
+    }
+}
+
 impl Backend for Fake {
     fn now_unix_seconds(&self) -> u64 {
         NOW
+    }
+    fn upstream_presets(&self) -> Result<crate::model::UpstreamPresets, Problem> {
+        Ok(fake_upstream_presets())
     }
     fn dhcp_leases_push(
         &self,
@@ -1989,6 +2057,91 @@ async fn api_002_suggested_lists_cover_the_installer_and_oisd_big() {
     );
 }
 
+/// REQ: UPS-004, API-002 (ADR-281) — the suggested upstreams: a viewer reads them, nobody signed out
+/// does, and the answer has the shape the web UI codes against: a set's keys in camelCase (its
+/// `installerChoice`), an entry's keys as the body of `PUT /api/v1/upstreams/{name}` writes them
+/// (`tls_server_name`, `bootstrap` only when there is one), the providers' protocols in order.
+#[tokio::test]
+async fn ups_004_the_suggested_upstreams_are_a_viewers_read_and_have_the_ui_shape() {
+    let (app, _) = app();
+    let url = "/api/v1/presets/upstreams";
+    let viewer = user_token(&app, "vic", auth::Role::Viewer);
+    let (status, _, text) = text_get(&app, url, &viewer).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["sets"][0],
+        serde_json::json!({
+            "id": "cloudflare-quad9-tls",
+            "title": "Cloudflare and Quad9, encrypted (DNS over TLS), whichever is faster",
+            "installerChoice": 1,
+            "strategy": "fastest",
+            "entries": [
+                {"name": "cloudflare", "url": "tls://1.1.1.1:853",
+                 "tls_server_name": "cloudflare-dns.com"},
+                {"name": "quad9", "url": "tls://9.9.9.9:853",
+                 "tls_server_name": "dns.quad9.net"}
+            ]
+        }),
+        "{v}"
+    );
+    assert_eq!(
+        v["providers"][0],
+        serde_json::json!({
+            "id": "quad9",
+            "name": "Quad9 (filtered, DNSSEC)",
+            "homepage": "https://quad9.net/",
+            "filtering": "malware",
+            "dnssec": true,
+            "ecs": false,
+            "protocols": [
+                {"protocol": "tls", "entries": [
+                    {"name": "quad9-tls-1", "url": "tls://9.9.9.9",
+                     "tls_server_name": "dns.quad9.net"}]},
+                {"protocol": "https", "entries": [
+                    {"name": "quad9-https-1", "url": "https://dns.quad9.net/dns-query",
+                     "bootstrap": ["9.9.9.9", "149.112.112.112"]}]},
+                {"protocol": "udp", "entries": [
+                    {"name": "quad9-udp-1", "url": "udp://9.9.9.9"}]}
+            ]
+        }),
+        "{v}"
+    );
+    // What a client parses is what the route wrote, to the last key.
+    let parsed: crate::model::UpstreamPresets = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(parsed, fake_upstream_presets());
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), v);
+    // The administrator's own API token reads it too; signed out, nobody does.
+    assert_eq!(get(&app, url).await.0, StatusCode::OK);
+    let anonymous = Request::get(url).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, anonymous).await.0, StatusCode::UNAUTHORIZED);
+}
+
+/// REQ: UPS-004, AGT-004 (ADR-281) — an API token with chosen permissions reads the suggested
+/// upstreams with `config:read` and with no other permission.
+#[tokio::test]
+async fn ups_004_an_agent_reads_the_suggested_upstreams_with_config_read() {
+    let (app, _) = app();
+    let url = "/api/v1/presets/upstreams";
+    let reader = agent_token(&app, "reader", &["config:read"]).await;
+    let (status, _, text) = text_get(&app, url, &reader).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("cloudflare-quad9-tls"), "{text}");
+    for (i, scopes) in [
+        &["analytics:read"][..],
+        &["querylog:read", "analytics:read"],
+        &["config:write:clients"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let blind = agent_token(&app, &format!("blind-{i}"), scopes).await;
+        let (status, _, text) = text_get(&app, url, &blind).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{scopes:?}: {text}");
+        assert!(text.contains("config:read"), "{scopes:?}: {text}");
+    }
+}
+
 #[test]
 fn ops_004_outbound_proxy_url_and_diff_redaction() {
     assert_eq!(
@@ -2072,8 +2225,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 124 with API-002's /presets/lists; 125 with OPS-004 (ADR-240)'s /outbound-proxy/default;
     // 126 with API-014 (ADR-268)'s /settings/export; 127 with its /settings/import; 128 with
     // API-015's /reverse-dns/default; 129 with UPS-014's /nodes/{id}/failover-test; 130 with
-    // AGT-004's /tokens/scopes (ADR-279).
-    assert_eq!(paths.len(), 130);
+    // AGT-004's /tokens/scopes (ADR-279); 131 with UPS-004's /presets/upstreams (ADR-281).
+    assert_eq!(paths.len(), 131);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

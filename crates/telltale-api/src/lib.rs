@@ -1130,6 +1130,56 @@ pub enum ManagedKind {
     /// checks and URL blocklist downloads through an HTTP CONNECT or SOCKS5 proxy. Credentials are
     /// never shown back through the API or UI. Admins only.
     OutboundProxy,
+    /// REQ: API-002, DNS-011 — `[dnssec]` (`/dnssec/default`): DNSSEC validation mode, negative
+    /// trust anchors, aggressive NSEC, and prefetching (`trust_anchors_file` stays file-only).
+    Dnssec,
+    /// REQ: API-002, DNS-019 — `[special]` (`/special/default`): built-in handling of special
+    /// names (`localhost`, Firefox canary, private PTRs, CHAOS, `resolver.arpa`).
+    Special,
+    /// REQ: API-002, OBS-026 — `[slo]` (`/slo-settings/default`): availability and latency SLO
+    /// targets, threshold, and budget window.
+    Slo,
+    /// REQ: API-002, OBS-019 — `[upstream_check]` (`/upstream-check/default`): sampled second
+    /// opinions across upstreams.
+    UpstreamCheck,
+    /// REQ: API-002 — `[local]` (`/local-settings/default`): `auto_ptr` and `default_ttl`
+    /// (`hosts_files` stays file-only).
+    Local,
+    /// REQ: API-002, OBS-025 — `[identify]` (`/identify-settings/default`): device identification
+    /// toggle and client cap (`signatures_file` stays file-only).
+    Identify,
+    /// REQ: API-002, OBS-010 — `[alerts]` interval (`/alerts/settings/default`): how often alert
+    /// rules are checked (preserves destinations and rules).
+    AlertsSettings,
+    /// REQ: API-002, DNS-018 — `[[zone]]` (`/zones/{name}`): authoritative inline zone (file-backed
+    /// zones stay file-only).
+    Zone,
+    /// REQ: API-002 — `[access]` (`/access/default`): networks allowed to query this resolver.
+    /// Admins only.
+    Access,
+    /// REQ: API-002, AGT-009 — `[agents]` (`/agents-settings/default`): agent kill switch, rate
+    /// limit, and approval requirement. Strictly human admins only.
+    Agents,
+    /// REQ: API-002, OPS-004 — `[updates]` (`/updates-settings/default`): update-check toggle and
+    /// optional release index mirror URL. Admins only.
+    Updates,
+    /// REQ: API-002, OBS-020 — `[probe]` (`/probe-settings/default`): synthetic DNS listener
+    /// probes and certificate expiry warning threshold. Admins only.
+    Probe,
+    /// REQ: API-002, CLU-014 — `[drill]` (`/drill-settings/default`): scheduled failover drills.
+    /// Admins only.
+    Drill,
+    /// REQ: API-002, FLT-006 — `[clients]` (`/clients-settings/default`): client identification,
+    /// trusted EDNS forwarders, infrastructure CIDRs, mDNS, and neighbor table settings. Admins only.
+    ClientsSettings,
+    /// REQ: API-002, FLT-004 — `[filter]` (`/filter-settings/default`): list download schedule,
+    /// limits, and safety thresholds (`compile_threads`, `compile_memory`, `fsync` stay file-only).
+    /// Admins only.
+    FilterSettings,
+    /// REQ: API-002, FLT-017 — `[kubernetes]` (`/kubernetes-settings/default`): watched/excluded
+    /// namespaces, default group, and group label (`enabled` and `[[kubernetes.map]]` preserved).
+    /// Admins only.
+    KubernetesSettings,
 }
 
 impl ManagedKind {
@@ -1455,6 +1505,13 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             config_api::outbound_proxy_routes(Arc::clone(&backend), Arc::clone(&auth))
                 .route_layer(from_fn(auth::routes::require_admin)),
         )
+        // REQ: API-002 — cluster-shared admin-only settings (`[access]`, `[agents]`, `[updates]`,
+        // `[probe]`, `[drill]`, `[clients]`, `[filter]`, `[kubernetes]`): human admins only,
+        // never for agents.
+        .merge(
+            config_api::admin_settings_routes(Arc::clone(&backend), Arc::clone(&auth))
+                .route_layer(from_fn(auth::routes::require_admin)),
+        )
         // REQ: CLU-013 — the rollout settings decide what every node serves: admin (agents:
         // cluster:admin).
         .merge(
@@ -1573,7 +1630,23 @@ async fn fallback(
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
         auth::routes::oidc_callback, config_api::put_client, config_api::delete_client,
         local_names, zones, alerts_status, config_api::put_alert_destination, config_api::delete_alert_destination, config_api::put_alert_rule, config_api::delete_alert_rule, config_api::test_alert_destination, config_api::check_upstream, config_api::check_list, lists_api::check_now, lists_api::refresh_now, settings_api::settings_export, settings_api::settings_import, config_api::put_schedule, config_api::delete_schedule, config_api::put_router, config_api::delete_router, config_api::put_anomaly_mute, config_api::delete_anomaly_mute, config_api::put_ratelimit, config_api::delete_ratelimit, config_api::put_exclusions, config_api::delete_exclusions, config_api::put_simulate_settings, config_api::delete_simulate_settings, config_api::put_reverse_dns, config_api::delete_reverse_dns, config_api::put_rollout_settings, config_api::delete_rollout_settings, config_api::put_listen_interfaces, config_api::delete_listen_interfaces, config_api::put_outbound_proxy, config_api::delete_outbound_proxy, rollout_api::rollout_status, rollout_api::cluster_versions, rollout_api::rollout_promote, rollout_api::rollout_abort, rollout_api::pin_version, rollout_api::unpin_cluster, cluster_nodes_api::remove_node, simulate_api::simulate, identify_api::identities, identify_api::identity, kubernetes_api::workloads, kubernetes_api::status, config_api::put_kubernetes_map, config_api::delete_kubernetes_map, forwards, rules, anomalies, annotations_api::list_annotations, annotations_api::add_note, anomaly_api::acknowledge, anomaly_api::unacknowledge, new_domains, vqlog_query, dhcp_leases, dhcp_api::push, cache_api::stats, cache_api::lookup, cache_api::entries, cache_api::flush, blocking_api::state, blocking_api::pause, blocking_api::resume, config_entries, config_api::put_upstream, config_api::delete_upstream, config_api::put_upstream_group, config_api::delete_upstream_group, config_api::put_list, config_api::delete_list, config_api::put_group, config_api::delete_group, config_api::put_records, config_api::delete_records, config_api::put_rule, config_api::delete_rule,
-        config_api::put_forward, config_api::delete_forward
+        config_api::put_forward, config_api::delete_forward,
+        config_api::put_dnssec, config_api::delete_dnssec,
+        config_api::put_special, config_api::delete_special,
+        config_api::put_slo_settings, config_api::delete_slo_settings,
+        config_api::put_upstream_check, config_api::delete_upstream_check,
+        config_api::put_local_settings, config_api::delete_local_settings,
+        config_api::put_identify_settings, config_api::delete_identify_settings,
+        config_api::put_alerts_settings, config_api::delete_alerts_settings,
+        config_api::put_zone, config_api::delete_zone,
+        config_api::put_access, config_api::delete_access,
+        config_api::put_agents_settings, config_api::delete_agents_settings,
+        config_api::put_updates_settings, config_api::delete_updates_settings,
+        config_api::put_probe_settings, config_api::delete_probe_settings,
+        config_api::put_drill_settings, config_api::delete_drill_settings,
+        config_api::put_clients_settings, config_api::delete_clients_settings,
+        config_api::put_filter_settings, config_api::delete_filter_settings,
+        config_api::put_kubernetes_settings, config_api::delete_kubernetes_settings
     ),
     components(schemas(
         Problem, problem::Code, model::NodeUpdate, model::NodeUpdateRequest, model::NodeUpdatePending, model::NodeUpdateRun, model::NodeUpdateHeld, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, model::CacheNodeStats, model::AnswerRecord, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, plans::Plan, model::ServiceInfo, model::UpstreamPresets, model::UpstreamPresetSet, model::UpstreamPresetProvider, model::UpstreamPresetProtocol, model::UpstreamPresetEntry, PromoteRequest, model::PromotePlan, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow,

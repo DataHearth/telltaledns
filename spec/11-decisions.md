@@ -6323,3 +6323,34 @@ REQ: UPS-004, OPS-004.
 - E2E tests in `ui/tests/e2e/upstream-presets.spec.ts` and `ui/tests/e2e/8-i18n-pseudo.spec.ts` cover the disclosure, status badges, provider filters, removal preview, and truthful CTA labels.
 
 REQ: API-005, UPS-004, API-011, API-012.
+
+## ADR-284 — Web UI parity for cluster-shared configuration and proactive GitOps UI guardrails (Proposed)
+
+*The number ADR-284 is provisional: it may change when the work is merged with other batches.*
+
+**Context:** API-002, API-005, OPS-005, ADR-048, ADR-069, ADR-180, ADR-280. Non-GitOps users running TelltaleDNS reported that many configuration options documented in `telltale.toml` could not be viewed or edited from the web UI, forcing them back to editing files even for hot-reloadable policy settings. At the same time, GitOps users (Argo CD / Flux) needed strong UI guardrails so that adding more configuration editors never allows the UI and Git repository to silently drift or contend with each other.
+
+**Decision:**
+- **Proactive GitOps guardrails across every UI editor (`OPS-005`):**
+  - `GET /api/v1/system/info` adds an optional additive field `configSource` (`"file"` or `"gitops"`), allowing standalone (non-clustered) Helm/Argo CD installs with `[cluster] config_source = "gitops"` to be detected by the UI without a cluster.
+  - A shared reactive GitOps store (`ui/src/lib/gitops.svelte.ts`) and notice component (`ui/src/lib/components/GitopsNotice.svelte`) are integrated into `ConfigEditor` and every custom configuration editor (`LocalDns`, `Rules`/`QuickRuleForm`, `Anomalies`/`MuteForm`, `Clients`/`ClientChip`, `Lists` suggested tab, `UpstreamPresets`):
+    - Under **cluster GitOps authority** (`authority === "gitops"`), all UI config write controls (Add, Edit, Remove, Revert) are disabled/hidden and a warning banner directs operators to edit their Git repository; operational controls (Send test, Check/Refresh list now, Acknowledge anomaly) remain enabled per ADR-048. Every new backend endpoint also enforces `409 gitops_managed` via `replica_read_only()`.
+    - Under **node-level GitOps** (`config_source = "gitops"` without cluster `gitops` authority), a warning banner notifies operators before editing that local overrides in `state.db` can drift until copied into Git, and every custom editor renders `<KeepInGit>` TOML when returned (matching ADR-069 / ADR-280).
+- **Wave 1 (UI parity for already API-writable sections & bug fixes):**
+  - Fix `group.block_ips` missing when `block_mode = "custom_ip"` (422 bug) and `record.ttl` silently stripped when editing local DNS records (plus multi-record editing).
+  - Expose remaining API-writable fields on `[[group]]` (`rebinding_allow`, `rewrite`, `block_ttl`, `ede`, `ede_text`, `device_classes`, explicit `lists` `null` vs `[]`), `[[upstream]]`/`[[upstream_group]]` (`bootstrap`, `weight`, `max_backoff_secs`, `http_version`, `doh_method`, `headers`, `pool_size`, `idle_timeout_ms`, `spki_pins`, `tls_insecure_skip_verify`, `ecs`, `proxy`, `relay`, `loop_tag`, `labels`, `node_only`, `recursive.*`, `parallel_fanout`), `[[list]]` (`path`, `max_bytes`, `stale_after_days`), `[[alerts.rule]]` (all 21 `AlertWhen` variants + threshold unit clarity), `[[anomaly_mute]]` (standalone add/edit/override, `groups`, multi-`devices`, custom `expires`/`name`), `[[rule]]` (multi-`devices`, multi-`groups`, custom `expires`, optional custom `id`), `[[client]]` (direct Add/Edit drawer supporting CIDR/MAC/`id:`, multi-key `match`), `[[kubernetes.map]]` (`GET /api/v1/config/entries?kind=kubernetes_map` + `ConfigEditor`), and agent token `ratePerMinute`.
+- **Wave 2 (16 cluster-shared `ManagedKind` sections via `state.db` overrides):**
+  - Operator-writable (`Need::Never` for agents): `[dnssec]`, `[special]`, `[slo]`, `[upstream_check]`, `[local]`, `[identify]`, `[alerts] interval_secs`, and inline `[[zone]]` (refusing `zone.file` through API per ADR-180).
+  - Human admin-only (`require_admin` + `Need::Never` for agents): `[access]` (warns on `0.0.0.0/0` or `::/0`), `[agents]` (never agent-writable), `[updates]`, `[probe]`, `[drill]`, `[clients]` (warns that `mdns`/`neighbor_table` need restart), `[filter]` (policy fields only; warns next refresh/restart), and `[kubernetes]` (policy fields only, preserving `enabled` and `[[kubernetes.map]]`).
+  - Host file-path and resource-tuning fields (`dnssec.trust_anchors_file`, `local.hosts_files`, `identify.signatures_file`, `filter.compile_threads`/`compile_memory`/`fsync`, `kubernetes.enabled`, `zone.file`) are always preserved from the config files and rejected if supplied via the API.
+  - General `[[route]]` editing (beyond plain domain forwards in `/api/v1/forwards/{domain}`) is deferred because `Route` has no stable identifier and shares `cfg.route` with managed forwards.
+
+**Alternatives considered:**
+- *Refusing writes with 409 whenever `config_source = "gitops"` even without cluster `authority = "gitops"`:* rejected because it would break ADR-069, ADR-280, and existing tests verifying `keepInGit` overrides on standalone `config_source = "gitops"` nodes; proactive warning banners before editing plus `<KeepInGit>` after saving preserve backwards compatibility while preventing silent drift.
+- *Exposing process-bootstrap/node-local sections (`[api]`, `[storage]`, `[cache]`, `[telemetry]`, `[cluster]` join/listen, `[dnstap]`):* deferred to keep Wave 2 strictly scoped to cluster-shared operational/policy settings without restart-required footguns.
+
+**Consequences:**
+- All 16 new managed kinds share the existing dry-run, `If-Match`, `Idempotency-Key`, validation, replication, replica-forwarding, audit, `409 gitops_managed`, and `keepInGit` infrastructure.
+- Core UI bundle remains within the 425 KiB gzipped cap (ADR-283).
+
+REQ: API-002, API-005, OPS-005.

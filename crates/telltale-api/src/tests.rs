@@ -201,6 +201,7 @@ impl Backend for Fake {
                 how: "Run: sudo telltale self-update --channel edge --restart.".into(),
             },
             maintenance: None,
+            config_source: Some("file".into()),
         }
     }
     fn timeseries(&self, step: Step, from_s: u64, to_s: u64) -> Vec<TimeBucket> {
@@ -2299,8 +2300,11 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 124 with API-002's /presets/lists; 125 with OPS-004 (ADR-240)'s /outbound-proxy/default;
     // 126 with API-014 (ADR-268)'s /settings/export; 127 with its /settings/import; 128 with
     // API-015's /reverse-dns/default; 129 with UPS-014's /nodes/{id}/failover-test; 130 with
-    // AGT-004's /tokens/scopes (ADR-279); 131 with UPS-004's /presets/upstreams (ADR-281).
-    assert_eq!(paths.len(), 131);
+    // AGT-004's /tokens/scopes (ADR-279); 131 with UPS-004's /presets/upstreams (ADR-281);
+    // 147 with API-002's 16 cluster-shared configuration endpoints (dnssec, special, slo,
+    // upstream_check, local, identify, alerts_settings, zones, access, agents, updates, probe,
+    // drill, clients_settings, filter_settings, kubernetes_settings).
+    assert_eq!(paths.len(), 147);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

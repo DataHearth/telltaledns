@@ -105,7 +105,7 @@
     nodesAsked = true;
     api
       .cluster()
-      .then((v) => (nodes = v.enabled ? v.nodes.filter((n) => !n.witness) : []))
+      .then((v) => (nodes = v.enabled ? (v.nodes ?? []).filter((n) => !n.witness) : []))
       .catch(() => {
         nodesFailed = true;
         nodes = [];

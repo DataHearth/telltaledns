@@ -1185,7 +1185,6 @@ Started 2026-12-13 (the milestone number is provisional: check it against the ot
   - *Done 2026-12-15 (ADR-284 Proposed):* `ui/src/lib/gitops.svelte.ts` and `GitopsNotice.svelte`, the editors of the pages named in ADR-284, and the Playwright file `21-config-parity.spec.ts` (`ops_005 ...`, `api_010 ...`, `dns_018 ...`, `flt_008 ...`, `ups_004 ...`, `api_002 ...`); `docs/running/web-ui-api-and-agents.md`, `site/guide-settings.html`, the help topic `config-sources`.
   - *Not done:* the general `[[route]]` editor (a route has no stable identifier), and the read-only zone detail (T53.10).
 
-
 ## M54 — Suggested upstreams in the web UI (UPS-004, ADR-281)
 Started 2026-12-14 for the owner's request: when choosing upstreams in the web UI there was no list of the predefined upstreams the interactive installer suggests; every server was typed in by hand. The installer's choices become data in the catalog, a read route serves them with the catalog's providers, and the Upstream servers card gets a tab that saves a choice with the existing write routes. Nothing on the query path changes. (The numbers M54 and ADR-281 are provisional: check them against the other branches at integration.)
 

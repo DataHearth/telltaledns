@@ -92,6 +92,7 @@
     status,
     omit = [],
     notice = null,
+    entryNotice,
     extraTab,
     presets,
     onopen,
@@ -129,6 +130,8 @@
     omit?: string[];
     /** A warning at the top of the form (T8.2, ADR-181: a page opened over plain HTTP). */
     notice?: string | null;
+    /** A warning at the top of the form for the entry being edited, from its row (DNS-018: a zone the config file loads from a file). */
+    entryNotice?: (e: S['ConfigEntry']) => string | null;
     /** An optional second tab inside this card (e.g. Suggested lists on the Lists page). */
     extraTab?: { id: string; label: string; count?: number | null; onselect?: () => void; content: Snippet };
     /** Starter presets offered as a quick-pick selector when adding a new entry. */
@@ -487,6 +490,10 @@
       <form class="form" onsubmit={check}>
         <GitopsNotice role={role ?? 'operator'} mode="node" />
         {#if notice}<p class="notice warn small" role="note" data-testid="editor-notice">{notice}</p>{/if}
+        {#if editing.entry && entryNotice}
+          {@const own = entryNotice(editing.entry)}
+          {#if own}<p class="notice warn small" role="note" data-testid="entry-notice">{own}</p>{/if}
+        {/if}
         {#if editing.isNew && presets && presets.length > 0}
           <label>
             {t('Start from a suggested list')}

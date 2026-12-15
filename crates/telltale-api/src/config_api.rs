@@ -2259,6 +2259,19 @@ async fn put_singleton(
     .await
 }
 
+/// REQ: API-002, OPS-009 (ADR-284) — the address a request comes from, when it is known here.
+fn caller_ip(
+    auth: &Auth,
+    headers: &HeaderMap,
+    ext: &axum::http::Extensions,
+) -> Option<std::net::IpAddr> {
+    let ip = match ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>() {
+        Some(c) => c.0.ip(),
+        None => remote(auth, ext, headers),
+    };
+    (!ip.is_unspecified()).then_some(ip)
+}
+
 /// REQ: API-002, OPS-009 (ADR-284) — `[access] allowed_networks` also limits who may reach the API
 /// and the web interface (by the address the connection comes from): a new list that doesn't
 /// contain the caller's own address is refused (422) with the address and what to change. A body
@@ -2273,14 +2286,11 @@ fn access_keeps_caller(
     let Ok(access) = serde_json::from_value::<telltale_config::AccessConfig>(body.clone()) else {
         return Ok(());
     };
-    let ip = match ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>() {
-        Some(c) => c.0.ip(),
-        None => remote(auth, ext, headers),
-    };
     // An empty list is refused by the configuration's own check, with its own message.
-    if ip.is_unspecified()
-        || access.allowed_networks.is_empty()
-        || access.allowed_networks.iter().any(|n| n.contains(ip))
+    let Some(ip) = caller_ip(auth, headers, ext) else {
+        return Ok(());
+    };
+    if access.allowed_networks.is_empty() || access.allowed_networks.iter().any(|n| n.contains(ip))
     {
         return Ok(());
     }
@@ -2295,6 +2305,33 @@ fn access_keeps_caller(
     )))
 }
 
+/// REQ: API-002, OPS-009 (ADR-284) — a revert of `[access]` puts the configuration files' list
+/// back (`files`): one that doesn't contain the caller's own address is refused (422), as a write
+/// of such a list is. A caller whose address isn't known here, and a list that is empty, are left
+/// to the backend.
+fn access_revert_keeps_caller(
+    auth: &Auth,
+    headers: &HeaderMap,
+    ext: &axum::http::Extensions,
+    files: &telltale_config::AccessConfig,
+) -> Result<(), Problem> {
+    let Some(ip) = caller_ip(auth, headers, ext) else {
+        return Ok(());
+    };
+    if files.allowed_networks.is_empty() || files.allowed_networks.iter().any(|n| n.contains(ip)) {
+        return Ok(());
+    }
+    Err(Problem::new(
+        Code::InvalidConfig,
+        format!(
+            "the configuration file's `allowed_networks` doesn't include your address {ip}: going back to it would stop the API and web interface answering you"
+        ),
+    )
+    .hint(format!(
+        "Add a network that contains {ip} (for example {ip}/32) to `allowed_networks` in the configuration file first, or replace the stored list with one that includes it."
+    )))
+}
+
 async fn delete_singleton(
     (backend, auth): Ctx,
     q: DryRun,
@@ -2303,6 +2340,14 @@ async fn delete_singleton(
     path: &str,
     kind: ManagedKind,
 ) -> Response {
+    // REQ: API-002, OPS-009 (ADR-284) — reverting `[access]` puts the files' list back: refused
+    // (a dry run too) when that list leaves the caller out.
+    if kind == ManagedKind::Access
+        && let Some(files) = backend.access_in_files()
+        && let Err(e) = access_revert_keeps_caller(&auth, &headers, &ext, &files)
+    {
+        return e.into_response();
+    }
     write(
         backend,
         auth,
@@ -2869,12 +2914,14 @@ pub(crate) async fn put_access(
 ///
 /// Removes the stored `[access]` override so the configuration file's `allowed_networks` (or
 /// private-network defaults) apply again across the cluster. Admins only; returns 404 when none.
+/// Refused (422, a dry run too) when the file's list doesn't contain the caller's own address.
 #[utoipa::path(delete, path = "/api/v1/access/default", tag = "system",
     params(DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
         (status = 403, body = Problem, description = "Needs an administrator (never agent tokens)."),
         (status = 404, body = Problem, description = "No `[access]` override is stored."),
+        (status = 422, body = Problem, description = "The configuration file's `allowed_networks` doesn't include the caller's address."),
         (status = 409, body = Problem, description = "GitOps-managed, Idempotency-Key conflict, or change in progress."),
         (status = 503, body = Problem, description = "Too many configuration changes are running at once."),
     ))]
@@ -4077,6 +4124,8 @@ async fn write(
                 {
                     if !admin {
                         crate::mask_router_diff(d);
+                        // REQ: API-002, AGT-004 (ADR-284) — nor the sections only an administrator reads.
+                        crate::mask_admin_only_diff(d);
                     }
                     // REQ: OPS-004, FLT-004 (ADR-240) — proxy credentials are never shown in diffs.
                     crate::mask_outbound_diff(d);

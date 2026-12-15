@@ -1829,6 +1829,7 @@
     ["Test","试一下"],
     ["Test it","试一下"],
     ["These servers only know this domain, and hand some sub-domains to other servers","这些服务器只知道这个域名，并把部分子域名交给其他服务器"],
+    ["This zone comes from the config file. If it loads its records from a file on the node, they are not shown here, and saving replaces the zone with the records listed.","此区域来自配置文件。如果它从节点上的文件加载记录，这些记录不会在此显示，保存时会用列出的记录替换整个区域。"],
     ["Type","类型"],
     ["Value","值"],
     ["Zone","区域"],

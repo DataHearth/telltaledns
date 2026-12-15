@@ -5618,9 +5618,15 @@ async fn dns_018_zone_names_match_without_regard_to_case() {
         Some("nas.lab.example.com")
     );
     // A new zone is stored in lower case.
-    n.write(ManagedKind::Zone, "Other.Example.COM", Some(new_records))
+    let refused = n
+        .write(ManagedKind::Zone, "Other.Example.COM", Some(new_records))
         .await
-        .unwrap_err(); // its record is not under the zone: refused
+        .unwrap_err();
+    assert_eq!(refused.status, 422, "{refused:?}");
+    assert!(
+        refused.detail.contains("not under other.example.com"),
+        "its record is not under the zone: {refused:?}"
+    );
     let ok = json!({ "record": [
         { "name": "x.other.example.com", "type": "A", "value": "192.0.2.78" }
     ] });
@@ -5634,6 +5640,204 @@ async fn dns_018_zone_names_match_without_regard_to_case() {
         .await
         .unwrap_err();
     assert_eq!(e.status, 404, "{e:?}");
+}
+
+/// REQ: DNS-018, API-002 (ADR-284) — a trailing dot (the root label) is the same zone: a write
+/// under `lab.example.com.` finds the zone the files define as `lab.example.com` (and keeps its
+/// spelling), a DELETE under it reverts the write, and a new zone is stored without the dot.
+#[tokio::test]
+async fn dns_018_a_trailing_dot_names_the_same_zone() {
+    let n = Node::standalone(config(WITH_A_ZONE));
+    let body = json!({ "record": [
+        { "name": "printer.lab.example.com", "type": "A", "value": "192.0.2.77" }
+    ] });
+    n.write(ManagedKind::Zone, "lab.example.com.", Some(body))
+        .await
+        .unwrap();
+    assert_eq!(n.stored(crate::managed::ZONE), ["lab.example.com"]);
+    n.write(ManagedKind::Zone, "LAB.example.com.", None)
+        .await
+        .unwrap();
+    assert_eq!(n.stored(crate::managed::ZONE), Vec::<String>::new());
+    let new = json!({ "record": [
+        { "name": "x.other.example.com", "type": "A", "value": "192.0.2.78" }
+    ] });
+    n.write(ManagedKind::Zone, "Other.Example.COM.", Some(new))
+        .await
+        .unwrap();
+    assert_eq!(n.stored(crate::managed::ZONE), ["other.example.com"]);
+    n.write(ManagedKind::Zone, "other.example.com", None)
+        .await
+        .unwrap();
+    assert_eq!(n.stored(crate::managed::ZONE), Vec::<String>::new());
+}
+
+/// REQ: DNS-018, API-002 (ADR-284) — a write that replaces a zone the configuration loads from a
+/// zone file says so in its warnings (a dry run too), because the file's records are not shown by
+/// the editors and are no longer answered; a zone with inline records only, a new zone, and a write
+/// over a zone that is already replaced carry no such warning.
+#[tokio::test]
+async fn dns_018_a_write_over_a_zone_loaded_from_a_file_warns_that_it_replaces_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let zone_file = dir.path().join("lab.zone");
+    std::fs::write(
+        &zone_file,
+        "$ORIGIN lab.example.com.\n$TTL 300\nnas IN A 192.0.2.5\n",
+    )
+    .unwrap();
+    let toml = format!(
+        "[[zone]]\nname = \"lab.example.com\"\nfile = \"{}\"\n\n{}",
+        zone_file.display(),
+        r#"
+[[zone]]
+name = "inline.example.com"
+
+[[zone.record]]
+name = "a.inline.example.com"
+type = "A"
+value = "192.0.2.6"
+"#
+    );
+    let n = Node::standalone(config(&toml));
+    let body =
+        |name: &str| json!({ "record": [{ "name": name, "type": "A", "value": "192.0.2.9" }] });
+    let said = |c: &ConfigChange| {
+        c.warnings
+            .iter()
+            .any(|w| w.contains("loaded from a zone file") && w.contains("lab.example.com"))
+    };
+    let version = n.version();
+    let dry = n
+        .api
+        .write_managed(ManagedWrite {
+            kind: ManagedKind::Zone,
+            name: "Lab.Example.Com".into(),
+            body: Some(body("printer.lab.example.com")),
+            dry_run: true,
+            expect: None,
+            by: "tests".into(),
+            simulate: None,
+            by_admin: false,
+        })
+        .await
+        .unwrap();
+    assert!(!dry.applied && said(&dry), "{:?}", dry.warnings);
+    assert_eq!(n.version(), version, "a dry run stores nothing");
+    // Applied: warned. The zone is the inline one now, so a second write is not.
+    let first = n
+        .write(
+            ManagedKind::Zone,
+            "lab.example.com",
+            Some(body("printer.lab.example.com")),
+        )
+        .await
+        .unwrap();
+    assert!(first.applied && said(&first), "{:?}", first.warnings);
+    let second = n
+        .write(
+            ManagedKind::Zone,
+            "lab.example.com",
+            Some(body("scanner.lab.example.com")),
+        )
+        .await
+        .unwrap();
+    assert!(!said(&second), "{:?}", second.warnings);
+    // An inline zone of the files, and a new zone.
+    for (name, record) in [
+        ("inline.example.com", "b.inline.example.com"),
+        ("new.example.com", "c.new.example.com"),
+    ] {
+        let c = n
+            .write(ManagedKind::Zone, name, Some(body(record)))
+            .await
+            .unwrap();
+        assert!(
+            !c.warnings.iter().any(|w| w.contains("zone file")),
+            "{name}: {:?}",
+            c.warnings
+        );
+    }
+    // A DELETE brings the file's zone back: nothing is replaced, nothing is said.
+    let back = n
+        .write(ManagedKind::Zone, "lab.example.com", None)
+        .await
+        .unwrap();
+    assert!(!said(&back), "{:?}", back.warnings);
+}
+
+/// REQ: OPS-005, API-002 (ADR-284, ADR-048) — on a node of a cluster whose configuration comes from
+/// Git, the real backend refuses the new settings and zone writes with `409 gitops_managed` before
+/// anything is planned: `[access]` (an administrator's), `[special]` (an operator's) and a zone,
+/// each written, dry-run and removed, with nothing stored and the version unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ops_005_the_new_settings_and_zones_answer_409_gitops_managed_on_the_real_backend() {
+    let (n, member) = Node::first_primary_with_member_on(config(OWN), "0.1.0");
+    member.seen().await;
+    let version = n.version();
+    let write = |kind: ManagedKind, name: &str, body: Option<serde_json::Value>, dry: bool| {
+        n.api.write_managed(ManagedWrite {
+            kind,
+            name: name.to_owned(),
+            body,
+            dry_run: dry,
+            expect: None,
+            by: "tests".to_owned(),
+            simulate: None,
+            by_admin: true,
+        })
+    };
+    let cases = [
+        (
+            ManagedKind::Access,
+            "default",
+            json!({ "allowed_networks": ["10.0.0.0/8"] }),
+        ),
+        (
+            ManagedKind::Special,
+            "default",
+            json!({ "block_firefox_canary": false }),
+        ),
+        (
+            ManagedKind::Zone,
+            "home.example.com",
+            json!({ "record": [
+                { "name": "nas.home.example.com", "type": "A", "value": "192.0.2.10" }
+            ] }),
+        ),
+    ];
+    // The control: before the cluster says its configuration comes from Git, a dry run is planned.
+    for (kind, name, body) in &cases {
+        let c = write(*kind, name, Some(body.clone()), true).await.unwrap();
+        assert!(!c.applied, "{kind:?}: {c:?}");
+    }
+    telltale_cluster::node::Identity::load(&data_dir(&n))
+        .unwrap()
+        .unwrap()
+        .save_authority("gitops")
+        .unwrap();
+    for (kind, name, body) in &cases {
+        for (what, body, dry) in [
+            ("write", Some(body.clone()), false),
+            ("dry run", Some(body.clone()), true),
+            ("removal", None, false),
+        ] {
+            let e = write(*kind, name, body, dry).await.unwrap_err();
+            assert_eq!(e.status, 409, "{kind:?} {what}: {e:?}");
+            assert_eq!(
+                e.code,
+                telltale_api::problem::Code::GitopsManaged,
+                "{kind:?} {what}: {e:?}"
+            );
+        }
+    }
+    assert_eq!(n.version(), version, "nothing is stored");
+    for kind in [
+        crate::managed::ACCESS,
+        crate::managed::SPECIAL,
+        crate::managed::ZONE,
+    ] {
+        assert!(n.stored(kind).is_empty(), "{kind}");
+    }
 }
 
 /// REQ: OPS-004, API-002 (ADR-284) — `[updates] index_url` is an http:// or https:// address with

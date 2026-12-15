@@ -5142,6 +5142,17 @@ fn pin_ops() -> Vec<serde_json::Value> {
              "username": "reader-two", "password_file": "/data/secrets/router-ctl.password.0"}]}),
         serde_json::json!({"op": "replace", "path": "/router/2/username", "value": "reader-three"}),
         serde_json::json!({"op": "replace", "path": "/upstream/0/url", "value": "tls://9.9.9.9"}),
+        // The sections only an administrator reads (ADR-284).
+        serde_json::json!({"op": "replace", "path": "/access/allowed_networks",
+            "value": ["198.51.100.0/24"]}),
+        serde_json::json!({"op": "replace", "path": "/updates/index_url",
+            "value": "https://mirror.example/index.json"}),
+        serde_json::json!({"op": "add", "path": "/probe", "value": {"targets": ["10.9.8.7:853"]}}),
+        serde_json::json!({"op": "replace", "path": "/clients/infrastructure",
+            "value": ["10.20.0.0/16"]}),
+        serde_json::json!({"op": "replace", "path": "/drill/schedule", "value": "monthly"}),
+        serde_json::json!({"op": "replace", "path": "/agents/rate_per_minute", "value": 17}),
+        serde_json::json!({"op": "remove", "path": "/probe/enabled"}),
     ]
 }
 
@@ -5278,8 +5289,10 @@ fn bearer_for(app: &TestApp, name: &str, role: auth::Role, scope: &str) -> Strin
 
 /// REQ: API-002, T8.2 (ADR-181) — security F3: the diff a pin holds back names no router key
 /// file or username to a caller below admin (the rollout status, which viewers read, and the
-/// `409 cluster_pinned` an operator's write gets); the rest of the diff is as it was, and an
-/// administrator sees all of it.
+/// `409 cluster_pinned` an operator's write gets); the operations on the sections only an
+/// administrator reads (`access`, `agents`, `updates`, `probe`, `drill`, `clients`) keep their
+/// paths and read "(hidden)" (ADR-284); the rest of the diff is as it was, and an administrator sees
+/// all of it.
 #[tokio::test]
 async fn api_002_a_pin_diff_names_no_router_key_file() {
     let app = app_over(Arc::new(PinnedBackend {
@@ -5295,6 +5308,14 @@ async fn api_002_a_pin_diff_names_no_router_key_file() {
         "reader-one",
         "reader-two",
         "reader-three",
+    ];
+    // The sections only an administrator reads (ADR-284): the paths stay, the values do not.
+    let admin_only = [
+        "198.51.100.0/24",
+        "mirror.example",
+        "10.9.8.7:853",
+        "10.20.0.0/16",
+        "monthly",
     ];
     let call = |bearer: &str, method: &str, uri: &str| {
         let mut r = Request::builder()
@@ -5321,6 +5342,16 @@ async fn api_002_a_pin_diff_names_no_router_key_file() {
             "{who}: the rest stays: {text}"
         );
         assert!(text.contains("https://fw.example.test"), "{who}: {text}");
+        for h in admin_only {
+            assert!(!text.contains(h), "{who} sees {h}: {text}");
+        }
+        for path in [
+            "/access/allowed_networks",
+            "/updates/index_url",
+            "/probe/enabled",
+        ] {
+            assert!(text.contains(path), "{who}: the path {path} stays: {text}");
+        }
     }
     let (s, _, v) = send(&app, call(&operator, "PUT", "/api/v1/upstreams/up")).await;
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
@@ -5328,12 +5359,15 @@ async fn api_002_a_pin_diff_names_no_router_key_file() {
     for h in hidden {
         assert!(!text.contains(h), "the operator's 409 shows {h}: {text}");
     }
+    for h in admin_only {
+        assert!(!text.contains(h), "the operator's 409 shows {h}: {text}");
+    }
     assert!(text.contains("tls://9.9.9.9"), "{text}");
     // An administrator sees the whole diff.
     let (s, _, v) = send(&app, call(&app.bearer, "GET", "/api/v1/cluster/rollout")).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let text = v.to_string();
-    for h in hidden {
+    for h in hidden.iter().chain(admin_only.iter()) {
         assert!(text.contains(h), "the admin sees {h}: {text}");
     }
 }
@@ -7611,6 +7645,10 @@ struct RemoveBackend {
     asked: Mutex<Vec<Option<String>>>,
     /// The `simulate` options of each managed write, in order.
     simulated: Mutex<Vec<Option<crate::SimulateOpts>>>,
+    /// The zones `GET /api/v1/zones` lists.
+    zones: Mutex<Vec<crate::model::ZoneInfo>>,
+    /// `[access]` as the configuration files make it (what a revert goes back to), when known.
+    file_access: Mutex<Option<telltale_config::AccessConfig>>,
 }
 
 impl RemoveBackend {
@@ -7624,6 +7662,8 @@ impl RemoveBackend {
             entries_fail: std::sync::atomic::AtomicBool::new(false),
             asked: Mutex::new(Vec::new()),
             simulated: Mutex::new(Vec::new()),
+            zones: Mutex::new(Vec::new()),
+            file_access: Mutex::new(None),
         }
     }
 
@@ -7654,6 +7694,12 @@ impl Backend for RemoveBackend {
     }
     fn config_version(&self) -> u64 {
         5
+    }
+    fn zones(&self) -> Vec<crate::model::ZoneInfo> {
+        self.zones.lock().unwrap().clone()
+    }
+    fn access_in_files(&self) -> Option<telltale_config::AccessConfig> {
+        self.file_access.lock().unwrap().clone()
     }
     fn write_managed(
         &self,
@@ -9081,4 +9127,107 @@ async fn api_002_an_access_list_that_leaves_the_caller_out_is_refused() {
         assert_eq!(s, StatusCode::OK, "{ip:?} {networks}: {v}");
     }
     assert_eq!(backend.writes().len(), 6);
+}
+
+/// REQ: API-002, OPS-009 (ADR-284) — a DELETE of the stored `[access]` puts the configuration
+/// file's list back, so it is refused (422, naming the address; a dry run too) when that list
+/// leaves out the address of the request itself, and nothing reaches the backend; a file list that
+/// holds the caller, an empty one, a caller whose address isn't known, and a backend that doesn't
+/// say what the files hold are left to the backend.
+#[tokio::test]
+async fn api_002_reverting_the_access_list_to_one_that_leaves_the_caller_out_is_refused() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let files = |networks: &[&str]| {
+        Some(telltale_config::AccessConfig {
+            allowed_networks: networks
+                .iter()
+                .map(|n| telltale_config::Cidr::parse(n).unwrap())
+                .collect(),
+        })
+    };
+    let delete = |ip: Option<[u8; 4]>, dry: &str| {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/v1/access/default{dry}"))
+            .header("authorization", format!("Bearer {}", app.bearer))
+            .body(Body::empty())
+            .unwrap();
+        match ip {
+            Some(ip) => from_peer(req, ip),
+            None => req,
+        }
+    };
+    let caller = Some([192, 168, 1, 5]);
+    // The file's list is 10.0.0.0/8: a caller at 192.168.1.5 would be locked out.
+    *backend.file_access.lock().unwrap() = files(&["10.0.0.0/8"]);
+    for dry in ["", "?dryRun=true"] {
+        let (s, _, v) = send(&app, delete(caller, dry)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{dry}: {v}");
+        assert!(
+            v["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("192.168.1.5")),
+            "{dry}: names the address: {v}"
+        );
+        assert!(
+            v["hint"]
+                .as_str()
+                .is_some_and(|d| d.contains("192.168.1.5/32")),
+            "{dry}: says what to change: {v}"
+        );
+    }
+    assert!(backend.writes().is_empty(), "{:?}", backend.writes());
+    // What reaches the backend.
+    let cases: [(Option<[u8; 4]>, Option<telltale_config::AccessConfig>); 5] = [
+        (caller, files(&["10.0.0.0/8", "192.168.1.0/24"])),
+        (Some([10, 1, 2, 3]), files(&["10.0.0.0/8"])),
+        (caller, files(&[])),
+        (None, files(&["10.0.0.0/8"])),
+        (caller, None),
+    ];
+    for (ip, list) in &cases {
+        *backend.file_access.lock().unwrap() = list.clone();
+        let (s, _, v) = send(&app, delete(*ip, "")).await;
+        assert_eq!(s, StatusCode::OK, "{ip:?} {list:?}: {v}");
+    }
+    assert_eq!(backend.writes().len(), cases.len());
+}
+
+/// REQ: API-002, AGT-004 (ADR-284) — `GET /api/v1/zones` shows the path of a zone's `file` to an
+/// administrator only (as `GET /api/v1/config/entries` does); a viewer, an operator and an agent
+/// token get the zone without it, and the rest of the zone as it was.
+#[tokio::test]
+async fn api_002_the_zone_list_shows_a_files_path_to_admins_only() {
+    let backend = Arc::new(RemoveBackend::new());
+    *backend.zones.lock().unwrap() = vec![crate::model::ZoneInfo {
+        name: "lab.example.com".into(),
+        groups: Vec::new(),
+        records: 12,
+        file: Some("/data/example.zone".into()),
+        negative_ttl_seconds: 300,
+    }];
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let viewer = bearer_for(&app, "vic", auth::Role::Viewer, "read");
+    let operator = bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let agent = agent_token(&app, "reader", &["config:read"]).await;
+    for (who, bearer) in [
+        ("viewer", &viewer),
+        ("operator", &operator),
+        ("agent", &agent),
+    ] {
+        let req = Request::get("/api/v1/zones")
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap();
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {v}");
+        assert_eq!(v["items"][0]["name"], "lab.example.com", "{who}: {v}");
+        assert_eq!(v["items"][0]["records"], 12, "{who}: {v}");
+        assert!(v["items"][0].get("file").is_none(), "{who}: {v}");
+        assert!(!v.to_string().contains("/data/example.zone"), "{who}: {v}");
+    }
+    let (s, _, v) = get(&app, "/api/v1/zones").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["items"][0]["file"], "/data/example.zone", "admin: {v}");
 }

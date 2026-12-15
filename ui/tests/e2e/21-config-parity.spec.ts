@@ -190,11 +190,15 @@ test('ops_005 the same pages on a cluster that is not from Git draw the buttons 
 test('ops_005 no write control is drawn until the source is known, and a Git cluster never shows one', async ({ page }) => {
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
+  // The page gives up waiting for the source after a few seconds (the store's own timer): its time is held from the moment the
+  // question is asked, so that the wall time of a slow runner decides nothing here.
+  await page.clock.install();
   await source(page, { authority: 'gitops', gate });
   await rows(page);
   const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/cluster');
   await signIn(page);
   await asked;
+  await page.clock.pauseAt(Date.now() + 1000);
   await page.goto('/#/upstreams');
   const upstreams = page.getByTestId('editor-upstream');
   // The rows are there; the source is asked for and not answered: nothing to press yet.
@@ -244,7 +248,7 @@ for (const src of ['gitops', 'file'] as const) {
     await drawer.getByRole('textbox', { name: 'Address', exact: true }).fill('tls://1.1.1.1');
     await drawer.getByRole('button', { name: 'Check', exact: true }).click();
     await drawer.getByRole('button', { name: 'Apply', exact: true }).click();
-    expect(sent.map((s) => [s.path, s.dry])).toEqual([['/upstreams/kept-in-git', true], ['/upstreams/kept-in-git', false]]);
+    await expect.poll(() => sent.map((s) => [s.path, s.dry])).toEqual([['/upstreams/kept-in-git', true], ['/upstreams/kept-in-git', false]]);
     if (src === 'gitops') {
       await expect(drawer.getByTestId('keep-in-git')).toContainText('name = "kept-in-git"');
       await expect(drawer.getByTestId('keep-in-git')).toContainText('Keep it in Git');
@@ -317,7 +321,7 @@ test('dns_018 a zone opened and saved unchanged sends back the records it had, e
   );
   await drawer.getByRole('button', { name: 'Check', exact: true }).click();
   await drawer.getByRole('button', { name: 'Apply', exact: true }).click();
-  expect(sent.map((s) => [s.path, s.dry])).toEqual([['/zones/home.arpa', true], ['/zones/home.arpa', false]]);
+  await expect.poll(() => sent.map((s) => [s.path, s.dry])).toEqual([['/zones/home.arpa', true], ['/zones/home.arpa', false]]);
   expect(sent[1].body).toEqual(ZONE.definition);
 });
 
@@ -333,10 +337,41 @@ test('dns_018 a zone with a line added keeps the other records as they were, and
   await records.fill(`${await records.inputValue()}\nprinter.home.arpa A 192.168.1.40`);
   await drawer.getByRole('button', { name: 'Check', exact: true }).click();
   await drawer.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => sent.length).toBe(2);
   expect(sent[1].body).toEqual({
     negative_ttl: 300,
     record: [...ZONE.definition.record, { name: 'printer.home.arpa', type: 'A', value: '192.168.1.40' }],
   });
+});
+
+// A zone the config file defines: it may load its records from a file on the node, which the editor does not show.
+const FILE_ZONE = { kind: 'zone', name: 'lab.example.com', source: 'file', definition: { negative_ttl: 300, record: [] } };
+
+test('dns_018 a zone the config file defines says that saving replaces it; a zone made here does not', async ({ page }) => {
+  await source(page, { authority: null });
+  await page.route('**/api/v1/config/entries?**', (r) =>
+    new URL(r.request().url()).searchParams.get('kind') === 'zone' ? r.fulfill({ json: { items: [FILE_ZONE, ZONE] } }) : r.fallback(),
+  );
+  const sent = await capture(page, '**/api/v1/zones/*', (s) => ({ ...accepted(s), ...(s.dry ? { warnings: ['The zone `lab.example.com` is loaded from a zone file on the node: this replaces the whole zone.'] } : {}) }));
+  await signIn(page);
+  await page.goto('/#/local-dns');
+  const zones = page.getByTestId('editor-zone');
+  await expect(zones.getByTestId('entry-row')).toHaveCount(2);
+  // The zone of the file: the warning is in the drawer, before the records.
+  await zones.getByTestId('entry-row').filter({ hasText: 'lab.example.com' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.getByTestId('entry-notice')).toContainText('saving replaces the zone with the records listed');
+  // The server's own warning of the check is shown as it is.
+  await drawer.getByRole('textbox', { name: 'Records (one per line: name TYPE value)' }).fill('nas.lab.example.com A 192.168.1.10');
+  await drawer.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(drawer.getByText('this replaces the whole zone.')).toBeVisible();
+  await expect.poll(() => sent.map((s) => [s.path, s.dry])).toEqual([['/zones/lab.example.com', true]]);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  // The control: a zone made here has none.
+  await zones.getByTestId('entry-row').filter({ hasText: 'home.arpa' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Records (one per line: name TYPE value)' })).toBeVisible();
+  await expect(page.getByTestId('entry-notice')).toHaveCount(0);
 });
 
 // ---- a group's own block addresses
@@ -354,6 +389,7 @@ test('flt_008 a group answers a block with its own addresses: "custom_ip" and th
   await drawer.getByRole('textbox', { name: 'Custom block addresses', exact: true }).fill('192.0.2.1\n2001:db8::1');
   await drawer.getByRole('button', { name: 'Check', exact: true }).click();
   await drawer.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => sent.length).toBe(2);
   expect(sent[1].path).toBe('/groups/kids');
   expect(sent[1].body).toMatchObject({ block_mode: 'custom_ip', block_ips: ['192.0.2.1', '2001:db8::1'] });
 });
@@ -374,6 +410,7 @@ test('ups_011 an upstream that is edited shows its default-on settings ticked, a
   await expect(drawer.getByRole('switch', { name: 'Recursive: QNAME minimization', exact: true })).toBeChecked();
   await drawer.getByRole('button', { name: 'Check', exact: true }).click();
   await drawer.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => sent.length).toBe(2);
   // Left as they were: neither default-on setting is sent as off (the other switches are sent as the drawer shows them).
   const body = sent[1].body as { url: string; loop_tag?: boolean; recursive?: { qname_minimization?: boolean } };
   expect(body.url).toBe('tls://9.9.9.9');

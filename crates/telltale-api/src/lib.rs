@@ -656,6 +656,12 @@ pub trait Backend: Send + Sync + 'static {
     fn config_version(&self) -> u64 {
         0
     }
+    /// REQ: API-002, OPS-009 (ADR-284) — `[access]` as the configuration files make it: the list
+    /// that applies once a stored `[access]` is reverted (`DELETE /api/v1/access/default`). `None`:
+    /// not known here.
+    fn access_in_files(&self) -> Option<telltale_config::AccessConfig> {
+        None
+    }
     /// REQ: OBS-025 (T13.3) — what each device seen lately looks like.
     fn identities(&self) -> Vec<model::DeviceIdentity> {
         Vec::new()
@@ -2843,13 +2849,22 @@ async fn alerts_status(
 /// each one itself (NXDOMAIN for names it doesn't have), for the listed groups only when
 /// `groups` is set (split horizon). Read-only here: `PUT /api/v1/zones/{name}` and
 /// `DELETE /api/v1/zones/{name}` (operator) add, replace, or hide a zone; a zone's `file` is set
-/// in the configuration file only.
+/// in the configuration file only. A zone's `file` path is shown to an administrator only.
 #[utoipa::path(get, path = "/api/v1/zones", tag = "config",
     responses((status = 200, body = Items<ZoneInfo>, description = "The result.")))]
-async fn zones(State(b): State<Shared>) -> Json<Items<ZoneInfo>> {
+async fn zones(State(b): State<Shared>, ext: axum::http::Extensions) -> Json<Items<ZoneInfo>> {
+    // REQ: API-002, AGT-004 (ADR-284) — the path of a zone's `file` on the host is an
+    // administrator's to read, as in `GET /api/v1/config/entries`.
+    let admin = auth::routes::principal(&ext).is_ok_and(|p| config_api::by_admin(&p));
+    let mut items = b.zones();
+    if !admin {
+        for z in &mut items {
+            z.file = None;
+        }
+    }
     Json(Items {
         missing_nodes: Vec::new(),
-        items: b.zones(),
+        items,
     })
 }
 
@@ -3022,6 +3037,27 @@ pub(crate) fn mask_router_diff(ops: &mut [serde_json::Value]) {
             None => hide_in(value),
             Some(field) if router_hidden(field) => *value = "(hidden)".into(),
             Some(_) => {}
+        }
+    }
+}
+
+/// REQ: API-002, AGT-004 (ADR-284) — a pin's diff as a caller below admin sees it, for the sections
+/// only an administrator reads ([`ADMIN_ONLY_ENTRY_KINDS`]: `access`, `agents`, `updates`, `probe`,
+/// `drill`, and `clients` for `clients_settings`): an operation on one of them keeps its kind and its
+/// path, and its value reads "(hidden)". Every other operation is as it was.
+pub(crate) fn mask_admin_only_diff(ops: &mut [serde_json::Value]) {
+    for op in ops {
+        let section = op
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|p| p.trim_start_matches('/').split('/').next())
+            .unwrap_or("");
+        // The kind `clients_settings` is the `[clients]` section; the others are named as their section.
+        let held = ADMIN_ONLY_ENTRY_KINDS
+            .iter()
+            .any(|k| k.strip_suffix("_settings").unwrap_or(*k) == section);
+        if held && let Some(value) = op.get_mut("value") {
+            *value = "(hidden)".into();
         }
     }
 }

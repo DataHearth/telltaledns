@@ -32,6 +32,10 @@
     { key: 'auto_ptr', label: t('Automatic reverse DNS (PTR)'), type: 'bool', initial: true,
       help: t('Generate PTR records for every local A and AAAA record.') },
   ];
+  // REQ: DNS-018, API-002 (ADR-284) — a zone the config file defines may load its records from a file on the node: the server does not
+  // show that path to everyone, so the editor lists the inline records only, and a save replaces the whole zone with them.
+  const zoneNotice = (e: S['ConfigEntry']): string | null =>
+    e.source === 'file' ? t('This zone comes from the config file. If it loads its records from a file on the node, they are not shown here, and saving replaces the zone with the records listed.') : null;
   type ZoneRec = { name: string; type: string; value: string; ttl?: number | null; node_only?: boolean };
   // REQ: API-002, DNS-018 — the zone's records are edited as text, one "name TYPE value" per line. The text carries no TTL and no
   // "this node only" mark: a line that is left as it was keeps what its record had (found again by name, type and value), so saving a
@@ -402,6 +406,7 @@
     namePlaceholder="home.example.com"
     fields={zoneFields}
     omit={['file']}
+    entryNotice={zoneNotice}
     summary={(d) => `${Array.isArray(d.record) ? t('{n} records', { n: d.record.length }) : d.file ? String(d.file) : t('{n} records', { n: 0 })}${Array.isArray(d.groups) && d.groups.length ? ` · ${(d.groups as string[]).join(', ')}` : ''}`}
     onchanged={load}
   />

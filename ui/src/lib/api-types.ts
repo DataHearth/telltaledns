@@ -25,6 +25,7 @@ export interface paths {
          * Revert resolver access control to the configuration file (API-002).
          * @description Removes the stored `[access]` override so the configuration file's `allowed_networks` (or
          *     private-network defaults) apply again across the cluster. Admins only; returns 404 when none.
+         *     Refused (422, a dry run too) when the file's list doesn't contain the caller's own address.
          */
         delete: operations["delete_access"];
         options?: never;
@@ -3995,7 +3996,7 @@ export interface paths {
          *     each one itself (NXDOMAIN for names it doesn't have), for the listed groups only when
          *     `groups` is set (split horizon). Read-only here: `PUT /api/v1/zones/{name}` and
          *     `DELETE /api/v1/zones/{name}` (operator) add, replace, or hide a zone; a zone's `file` is set
-         *     in the configuration file only.
+         *     in the configuration file only. A zone's `file` path is shown to an administrator only.
          */
         get: operations["zones"];
         put?: never;
@@ -11072,6 +11073,15 @@ export interface operations {
             };
             /** @description GitOps-managed, Idempotency-Key conflict, or change in progress. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration file's `allowed_networks` doesn't include the caller's address. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -6345,7 +6345,7 @@ REQ: API-005, UPS-004, API-011, API-012.
     | Section | Write | Read in `GET /api/v1/config/entries` and `telltale://config` | Why |
     |---|---|---|---|
     | `[special]`, `[slo]`, `[upstream_check]`, `[local]`, `[identify]`, `[alerts] interval_secs` | operator | everyone with read access | Tuning values that hold no address, secret or path. |
-    | inline `[[zone]]` | operator | everyone; a zone's `file` path is shown to administrators only | Names and records are the same data `/api/v1/zones` and the DNS answers show. |
+    | inline `[[zone]]` | operator | everyone; a zone's `file` path is shown to administrators only | Names and records are the same data `/api/v1/zones` and the DNS answers show; `/api/v1/zones` shows a zone's `file` path to administrators only as well. |
     | `[dnssec]` | administrator | everyone | It changes what every node answers (the validation mode), so it is written like `[updates]` and `[probe]`. |
     | `[filter]`, `[kubernetes]` | administrator | everyone | Limits and namespace names; nothing in them is an address or a secret. |
     | `[access]`, `[agents]`, `[updates]`, `[probe]`, `[drill]`, `[clients]` | administrator | administrators only | They name who may use the resolver and the API, the agent guardrails, a mirror address, probe targets, drill nodes, and trusted forwarders and infrastructure networks. |

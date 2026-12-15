@@ -3093,6 +3093,12 @@ impl Backend for ApiBackend {
             .unwrap_or(0)
     }
 
+    // REQ: API-002, OPS-009 (ADR-284) — the `[access]` of the files (on a primary promoted from
+    // replica, of the inherited version): what applies once a stored `[access]` is reverted.
+    fn access_in_files(&self) -> Option<telltale_config::AccessConfig> {
+        Some(write_base(&self.src).base.access.clone())
+    }
+
     // REQ: OBS-013 — device anomalies with evidence.
     fn anomalies(&self, since_s: u64) -> Vec<telltale_api::model::AnomalyFinding> {
         let Some(a) = &self.src.anomalies else {
@@ -7550,21 +7556,24 @@ fn plan_singleton(
 
 /// REQ: DNS-018, API-002 (ADR-284) — the name a zone is kept under for a write to `name`: the
 /// spelling of a zone that already exists (in the files, in effect, or stored through the API) when
-/// it matches without regard to case; otherwise `name` in lower case.
+/// it matches without regard to case and to a trailing dot; otherwise `name` in lower case, without
+/// the trailing dot.
 fn zone_key(
     name: &str,
     file: &telltale_config::Config,
     in_effect: &telltale_config::Config,
     entries: &crate::managed::Entries,
 ) -> String {
-    let same = |n: &str| n.eq_ignore_ascii_case(name);
+    // A trailing dot is the root label: `lab.example.com.` is the zone `lab.example.com`.
+    let bare = name.trim_end_matches('.');
+    let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(bare);
     file.zone
         .iter()
         .map(|z| z.name.as_str())
         .chain(in_effect.zone.iter().map(|z| z.name.as_str()))
         .chain(entries.zones.iter().map(|(n, _)| n.as_str()))
         .find(|n| same(n))
-        .map_or_else(|| name.to_ascii_lowercase(), str::to_owned)
+        .map_or_else(|| bare.to_ascii_lowercase(), str::to_owned)
 }
 
 /// REQ: OBS-038, FLT-005 (GitHub issue #200) — the end of a mute being written has to be a time
@@ -8521,6 +8530,20 @@ fn plan_override(
         _ => named_json(&merged.group, &name),
     };
     let mut warnings = telltale_config::validate_config(&merged).unwrap_or_default();
+    // REQ: DNS-018, API-002 (ADR-284) — a zone the configuration loads from a zone file is replaced
+    // whole by a write (the file is dropped, and its records are not shown by the editors): said
+    // before it is applied, a dry run too.
+    if w.kind == ManagedKind::Zone
+        && w.body.is_some()
+        && before_cfg
+            .zone
+            .iter()
+            .any(|z| z.name() == name && z.file.is_some())
+    {
+        warnings.push(format!(
+            "The zone `{name}` is loaded from a zone file on the node: this replaces the whole zone with the records written here, so the file's records are no longer answered until the change is reverted to the file."
+        ));
+    }
     // REQ: FLT-005, CLU-010 (ADR-220) — a group that sets `nodes` is refused by a member on an
     // earlier version (it keeps serving its last version): the write says which. It also says when
     // a site the selectors name has no member now.

@@ -124,7 +124,7 @@
           "system"
         ],
         "summary": "Revert resolver access control to the configuration file (API-002).",
-        "description": "Removes the stored `[access]` override so the configuration file's `allowed_networks` (or\nprivate-network defaults) apply again across the cluster. Admins only; returns 404 when none.",
+        "description": "Removes the stored `[access]` override so the configuration file's `allowed_networks` (or\nprivate-network defaults) apply again across the cluster. Admins only; returns 404 when none.\nRefused (422, a dry run too) when the file's list doesn't contain the caller's own address.",
         "operationId": "delete_access",
         "parameters": [
           {
@@ -188,6 +188,16 @@
           },
           "409": {
             "description": "GitOps-managed, Idempotency-Key conflict, or change in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration file's `allowed_networks` doesn't include the caller's address.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13630,7 +13640,7 @@
           "config"
         ],
         "summary": "Authoritative zones (DNS-018).",
-        "description": "The zones from `[[zone]]` in the configuration files: TelltaleDNS answers everything under\neach one itself (NXDOMAIN for names it doesn't have), for the listed groups only when\n`groups` is set (split horizon). Read-only here: `PUT /api/v1/zones/{name}` and\n`DELETE /api/v1/zones/{name}` (operator) add, replace, or hide a zone; a zone's `file` is set\nin the configuration file only.",
+        "description": "The zones from `[[zone]]` in the configuration files: TelltaleDNS answers everything under\neach one itself (NXDOMAIN for names it doesn't have), for the listed groups only when\n`groups` is set (split horizon). Read-only here: `PUT /api/v1/zones/{name}` and\n`DELETE /api/v1/zones/{name}` (operator) add, replace, or hide a zone; a zone's `file` is set\nin the configuration file only. A zone's `file` path is shown to an administrator only.",
         "operationId": "zones",
         "responses": {
           "200": {

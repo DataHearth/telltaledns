@@ -236,7 +236,7 @@ test('ups_004 a /cluster answer without its list of nodes still tells that the c
 for (const src of ['gitops', 'file'] as const) {
   test(`ops_005 a node whose configuration is from ${src === 'gitops' ? 'Git warns first and shows "Keep it in Git" after a save' : 'a file says nothing about Git'}`, async ({ page }) => {
     await source(page, { authority: null, nodeSource: src });
-    const sent = await capture(page, '**/api/v1/upstreams/*', (s) => ({ ...accepted(s), ...(s.dry ? {} : { keepInGit: '[[upstream]]\nname = "kept-in-git"\nurl = "tls://1.1.1.1"' }) }));
+    const sent = await capture(page, '**/api/v1/upstreams/*', (s) => ({ ...accepted(s), ...(s.dry || src === 'file' ? {} : { keepInGit: '[[upstream]]\nname = "kept-in-git"\nurl = "tls://1.1.1.1"' }) }));
     await signIn(page);
     await page.goto('/#/upstreams');
     const upstreams = page.getByTestId('editor-upstream');
@@ -253,6 +253,8 @@ for (const src of ['gitops', 'file'] as const) {
       await expect(drawer.getByTestId('keep-in-git')).toContainText('name = "kept-in-git"');
       await expect(drawer.getByTestId('keep-in-git')).toContainText('Keep it in Git');
     } else {
+      // A node from a file answers a save without a block to keep in Git: the form closes on the saved entry.
+      await expect(page.getByRole('dialog')).toHaveCount(0);
       await expect(page.getByTestId('keep-in-git')).toHaveCount(0);
     }
   });

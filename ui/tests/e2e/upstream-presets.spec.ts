@@ -124,10 +124,16 @@ async function openTab(page: Page): Promise<Locator> {
 }
 
 const GIT_NOTE = "This cluster's configuration comes from Git, so nothing is added from this tab. To use one of these, add it to the configuration in your Git repository.";
-const choose = (panel: Locator, card: 'suggested-set' | 'suggested-provider', text: string) =>
-  panel.getByTestId(card).filter({ hasText: text }).getByRole('button', { name: 'Choose' }).click();
+const openProviders = async (panel: Locator) => {
+  const toggle = panel.getByTestId('suggested-providers-toggle');
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+};
+const choose = async (panel: Locator, card: 'suggested-set' | 'suggested-provider', text: string) => {
+  if (card === 'suggested-provider') await openProviders(panel);
+  await panel.getByTestId(card).filter({ hasText: text }).getByRole('button', { name: 'Choose' }).click();
+};
 const row = (page: Page, name: string) => page.getByTestId('suggested-row').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
-const addButton = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Add', exact: true });
+const addButton = (page: Page) => page.getByTestId('suggested-save');
 
 for (const scenario of ['viewer', 'gitops'] as const) {
   test(`ups_004 suggested upstreams: ${scenario} sees the choices and no buttons`, async ({ page }) => {
@@ -144,6 +150,9 @@ for (const scenario of ['viewer', 'gitops'] as const) {
     await expect(panel.getByTestId('suggested-set')).toHaveCount(CATALOG.sets.length);
     await expect(panel.getByText('Alpha and Beta (over TLS)', { exact: true })).toBeVisible();
     await expect(panel.getByTestId('suggested-own')).toContainText('Your own server');
+    // Individual providers start collapsed in Simple mode and expand on click.
+    await expect(panel.getByTestId('suggested-provider')).toHaveCount(0);
+    await openProviders(panel);
     await expect(panel.getByTestId('suggested-provider')).toHaveCount(CATALOG.providers.length);
     await expect(panel.getByText('Delta DNS', { exact: true })).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Choose' })).toHaveCount(0);
@@ -297,6 +306,7 @@ test('ups_004 a server of the same name with another address is shown as changed
   await expect(row(page, 'alpha').getByTestId('suggested-old')).toHaveText('tls://198.51.100.1 (old.example)');
   await expect(row(page, 'alpha')).toContainText('tls://192.0.2.1:853');
   await expect(row(page, 'beta').getByTestId('suggested-chip')).toHaveText('New');
+  await expect(addButton(page)).toHaveText('Save changes');
   await addButton(page).click();
   await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
   expect(w.upstreams.alpha).toEqual({ url: 'tls://192.0.2.1:853', tls_server_name: 'alpha.example' });
@@ -488,6 +498,8 @@ test('ups_004 replacing the members writes the set alone into the group, keeps t
   await choose(panel, 'suggested-set', 'Alpha and Beta');
   await page.getByRole('dialog').getByRole('radio', { name: 'Replace the members of default' }).check();
   await expect(page.getByTestId('suggested-group')).toHaveText('default fastest: alpha, beta');
+  await expect(page.getByTestId('suggested-removed')).toHaveText('Removes from default: a, b');
+  await expect(addButton(page)).toHaveText('Replace in default');
   await addButton(page).click();
   await expect(page.getByTestId('suggested-saved')).toHaveText('Saved: alpha, beta, the group default.');
   expect(w.puts.at(-1)).toEqual({
@@ -560,4 +572,31 @@ test('ups_004 "Your own server" opens the form for one server', async ({ page })
   const dialog = page.getByRole('dialog', { name: 'Add upstream' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('');
+});
+
+test('ups_004 ready-made setups show status badges and individual providers filter by category and encryption', async ({ page }) => {
+  const w = world({
+    upstreams: {
+      alpha: { url: 'tls://192.0.2.1:853', tls_server_name: 'alpha.example' },
+      beta: { url: 'tls://192.0.2.2:853', tls_server_name: 'beta.example' },
+    },
+    groups: { default: { members: ['alpha', 'beta'], strategy: 'fastest' } },
+  });
+  await serve(page, w);
+  const panel = await openTab(page);
+  const firstSet = panel.getByTestId('suggested-set').filter({ hasText: 'Alpha and Beta' });
+  await expect(firstSet).toContainText('Recommended');
+  await expect(firstSet.getByTestId('suggested-set-status')).toHaveText('In default');
+  // Opening an already-configured set explains why Save is disabled.
+  await firstSet.getByRole('button', { name: 'Choose' }).click();
+  await expect(page.getByTestId('suggested-noop')).toHaveText('Already configured — nothing to change.');
+  await expect(addButton(page)).toBeDisabled();
+  await page.keyboard.press('Escape');
+  // Individual providers: filter by Encrypted only hides UDP-only Epsilon Resolver.
+  await openProviders(panel);
+  await expect(panel.getByTestId('suggested-provider')).toHaveCount(2);
+  await expect(panel.getByTestId('suggested-provider').filter({ hasText: 'Epsilon Resolver' })).toContainText('Plain DNS only');
+  await panel.getByTestId('suggested-filters').getByLabel('Encrypted only').check();
+  await expect(panel.getByTestId('suggested-provider')).toHaveCount(1);
+  await expect(panel.getByTestId('suggested-provider').first()).toContainText('Delta DNS');
 });

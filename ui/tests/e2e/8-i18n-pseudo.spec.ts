@@ -292,6 +292,8 @@ test('api_012 pseudo locale leaves no literal text: suggested upstreams, the tab
   await expect(page.getByTestId('suggested-saved')).toBeVisible();
   await look('a save that is done');
   await page.keyboard.press('Escape');
+  await page.getByTestId('suggested-providers-toggle').click();
+  await look('the expanded providers directory');
   await page.getByTestId('suggested-provider').first().getByRole('button').click();
   await expect(page.getByTestId('suggested-protocol')).toBeVisible();
   await page.locator('[data-testid="suggested-protocol"] input').last().check();

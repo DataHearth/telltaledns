@@ -6298,3 +6298,28 @@ REQ: UPS-004, API-002, AGT-001, AGT-004, DOC-006.
 **Checks that pin the decision:** `ups_004_sets_equal_the_installer`, `ups_004_providers_omit_the_presets_that_need_an_id`, `ups_004_provider_entries_follow_expand`, `ups_004_the_backend_answers_with_the_catalog`, and in `deploy/systemd/guided-e2e.sh` `ops_004_upstream_menu_numbers_are_stable`, `ops_004_retired_upstream_choice_is_refused` and `ops_004_menu_says_what_it_writes`.
 
 REQ: UPS-004, OPS-004.
+
+## ADR-283 — Core web UI bundle budget raised to 425 KiB gzipped; two-tier Suggested upstreams layout (Proposed)
+
+*The number ADR-283 is provisional: it may change when the work is merged with other batches.*
+
+**Context:** API-005, UPS-004, API-011, API-012, ADR-036, ADR-189, ADR-274, ADR-281. After ADR-274 removed the previous dashboard (dropping the core UI bundle from 396.6 to 388.0 KiB), subsequent features (`FailoverTest`, `UpstreamPresets`, dynamic token permissions, i18n) brought the core UI bundle on `main` to **399.7 KiB** of the 400.0 KiB gzipped limit (308 bytes remaining). Meanwhile, the **Suggested upstreams** tab (`UpstreamPresets.svelte`) stacked the 7 installer bundles and 21 individual providers in identical flat rows with no top heading, no provider attribute badges, no configured-state indicators, and an always-"Add" drawer CTA, making it hard to tell the two sections apart.
+
+**Decision:**
+- **Raise the core UI bundle budget from 400 KiB to 425 KiB gzipped** (`ui/scripts/postbuild.mjs`, `spec/07-api-and-ui.md`, `ui/README.md`, `ui/DESIGN-HANDOFF.md`). The other three budgets stay unchanged: each language ≤ 80 KiB, all languages together ≤ 400 KiB, and the translator template ≤ 64 KiB. Container image size remains within the 16 MiB gate (`NFR-001`).
+- **Two-tier Suggested upstreams UX (`docs/design/suggested-upstreams-ux.md`):**
+  - **Ready-made setups** (top, 2-column card grid): explicitly framed as the installer's complete combinations, with a `Recommended` badge on choice 1, transport/server summaries (raw `strategy: names` in Advanced mode only), and live `In default` / `Added` badges read from stored entries.
+  - **Individual providers** (bottom, collapsible disclosure): closed by default in Simple mode and open in Advanced mode (`ADR-036`), with category filter pills (`All`, `Unfiltered`, `Malware`, `Ads`, `Family`), an `Encrypted only` toggle, and protocol/filtering/`Plain DNS only` badges (plus `DNSSEC`/`ECS` in Advanced mode) rendered from the fields `GET /api/v1/presets/upstreams` already returns.
+  - **Custom server footer & drawer clarity:** Replace the inline `Your own server` row inside the sets list with a footer prompt mentioning NextDNS and Control D; show explicit removed members under `Replace`, an `Already configured — nothing to change.` note on no-op previews, and truthful primary button labels (`Add`, `Save changes`, `Replace in default`).
+  - **GitOps contract preserved:** ADR-281's GitOps warning note and hidden mutation buttons stay unchanged.
+
+**Alternatives considered:**
+- *Keep the 400 KiB core cap by removing or moving help topics (`docs/help/topics.json`, 26 KiB gz) or brand icons (`brands.ts`, 36 KiB gz) out of the core budget:* larger refactor touching unrelated subsystems; deferred unless the image size gate is threatened.
+- *Trim the Suggested upstreams redesign to fit in 308 bytes:* not feasible without leaving the UX confusion unresolved.
+
+**Consequences:**
+- Core UI gzipped size moves from 399.7 KiB to ~401.8 KiB (~23 KiB headroom under the new 425 KiB cap; ~2 KiB impact on the embedded binary).
+- Draft Simplified Chinese translations for the new `upstreamPresets` strings keep `zh-Hans` at 80% coverage (matching commit `5000323b`) pending review by the Chinese pack owner.
+- E2E tests in `ui/tests/e2e/upstream-presets.spec.ts` and `ui/tests/e2e/8-i18n-pseudo.spec.ts` cover the disclosure, status badges, provider filters, removal preview, and truthful CTA labels.
+
+REQ: API-005, UPS-004, API-011, API-012.

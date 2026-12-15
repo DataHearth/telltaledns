@@ -63,7 +63,7 @@
       <p><b>Good for:</b> a Raspberry Pi or a home server you look after in the browser.</p>
       <ol class="guide">
         <li>The install's config file holds the basics: where to listen and which upstreams to ask. Leave it as it is.</li>
-        <li>Add and change everything else on its page in the web UI: upstreams, lists, groups and schedules, devices, local names, quick rules, and alerts.</li>
+        <li>Add and change everything else on its page in the web UI: upstreams, lists, groups and schedules, devices, local names and zones, quick rules, anomaly mutes, alerts, and the settings the file holds (DNSSEC, special names, access, and more).</li>
         <li>Each change shows what it will do first. Changes are stored in <code>state.db</code> next to users and the audit log, and they're included in backups.</li>
       </ol>
       <p>Each editor's <b>Manage</b> table says where every entry comes from:</p>
@@ -107,6 +107,7 @@ sudo systemctl reload telltale                       # applied with no dropped q
   url = "tls://9.9.9.9"
   tls_server_name = "dns.quad9.net"</code></pre>
       <p><b>Changes in the UI still work, at once.</b> After <b>Apply</b>, the UI shows the TOML to add to your repository (under <code>config:</code>) with a <b>Copy</b> button. Once Git has it, <b>Revert to the file</b> removes the UI's copy, so the next rebuild from Git doesn't lose anything. The API returns the same text as <code>keepInGit</code>. A credential in an upstream, a list or a forwarded domain reads <code>(hidden)</code> in it: write the real value in when you add it to the repository.</p>
+      <p>The page asks the node where its configuration comes from before it draws a button that writes it, so an editor never shows <b>Add</b> or <b>Edit</b> and then takes it away. On a Git-managed node it warns before you save: changes saved in the UI override the Git file on this node and can drift on sync until you copy them into your repository.</p>
       <p class="muted">The <a href="guide-kubernetes.html">Kubernetes guide</a> covers the rest of the chart.</p>
     </div>
 
@@ -131,6 +132,7 @@ path = "telltale/shared.toml"
       </ul>
       <p><b>Option 2: only Git-managed nodes may publish.</b> On the primary: <code>telltale cluster set-authority gitops</code> (or <code>telltale cluster init --config-authority gitops</code>), then restart. Only nodes with <code>[cluster] config_source = "gitops"</code> may publish the cluster's configuration. Any other node can only take over as an <i>emergency</i> primary, which keeps the last version until a Git-managed node is back. When one is back it takes the role again by itself after about a minute: with automatic failover it asks the emergency primary to hand over and is elected, with manual failover it promotes itself.</p>
       <div class="callout warn"><p>In both cases the UI and API stop changing shared settings: they answer <b>409 <code>gitops_managed</code></b>, and every change goes through your repository.</p></div>
+      <p>In both cases each editor in the UI is read-only and says why, with no <b>Add</b>, <b>Edit</b>, <b>Remove</b> or <b>Revert</b> button. What stores nothing stays: <b>Send test</b>, <b>Check now</b> and <b>Acknowledge</b>.</p>
     </div>
   </div>
 </section>

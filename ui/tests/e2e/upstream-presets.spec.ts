@@ -130,7 +130,7 @@ const openProviders = async (panel: Locator) => {
 };
 const choose = async (panel: Locator, card: 'suggested-set' | 'suggested-provider', text: string) => {
   if (card === 'suggested-provider') await openProviders(panel);
-  await panel.getByTestId(card).filter({ hasText: text }).getByRole('button', { name: 'Choose' }).click();
+  await panel.getByTestId(card).filter({ hasText: text }).getByRole('button', { name: 'Choose', exact: true }).click();
 };
 const row = (page: Page, name: string) => page.getByTestId('suggested-row').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
 const addButton = (page: Page) => page.getByTestId('suggested-save');
@@ -155,7 +155,7 @@ for (const scenario of ['viewer', 'gitops'] as const) {
     await openProviders(panel);
     await expect(panel.getByTestId('suggested-provider')).toHaveCount(CATALOG.providers.length);
     await expect(panel.getByText('Delta DNS', { exact: true })).toBeVisible();
-    await expect(panel.getByRole('button', { name: 'Choose' })).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Choose', exact: true })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0);
     if (scenario === 'viewer') await expect(note).toHaveCount(0);
   });
@@ -175,10 +175,10 @@ test('ups_004 the note about Git is drawn only once the configuration source is 
   await expect(panel.getByTestId('suggested-set').first()).toBeVisible();
   await asked;
   await expect(panel.getByTestId('suggested-git-note')).toHaveCount(0);
-  await expect(panel.getByRole('button', { name: 'Choose' })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Choose', exact: true })).toHaveCount(0);
   release();
   await expect(panel.getByTestId('suggested-git-note')).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Choose' })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Choose', exact: true })).toHaveCount(0);
 });
 
 test('ups_004 choosing a set previews its exact entries and the group, and saving calls each upstream then the group with If-Match', async ({ page }) => {
@@ -186,7 +186,7 @@ test('ups_004 choosing a set previews its exact entries and the group, and savin
   await serve(page, w);
   const panel = await openTab(page);
   // An operator on a cluster whose configuration is not from Git gets the buttons (so the source is known) and no note.
-  await expect(panel.getByRole('button', { name: 'Choose' }).first()).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Choose', exact: true }).first()).toBeVisible();
   await expect(panel.getByTestId('suggested-git-note')).toHaveCount(0);
   await choose(panel, 'suggested-set', 'Alpha and Beta');
   const dialog = page.getByRole('dialog', { name: 'Alpha and Beta (over TLS)' });
@@ -568,7 +568,7 @@ test('ups_004 the group that is written is the one read after the upstreams, not
 test('ups_004 "Your own server" opens the form for one server', async ({ page }) => {
   await serve(page, world());
   const panel = await openTab(page);
-  await panel.getByTestId('suggested-own').getByRole('button', { name: 'Add' }).click();
+  await panel.getByTestId('suggested-own').getByRole('button', { name: 'Add', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add upstream' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('');
@@ -588,7 +588,7 @@ test('ups_004 ready-made setups show status badges and individual providers filt
   await expect(firstSet).toContainText('Recommended');
   await expect(firstSet.getByTestId('suggested-set-status')).toHaveText('In default');
   // Opening an already-configured set explains why Save is disabled.
-  await firstSet.getByRole('button', { name: 'Choose' }).click();
+  await firstSet.getByRole('button', { name: 'Choose', exact: true }).click();
   await expect(page.getByTestId('suggested-noop')).toHaveText('Already configured — nothing to change.');
   await expect(addButton(page)).toBeDisabled();
   await page.keyboard.press('Escape');

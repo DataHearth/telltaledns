@@ -6299,14 +6299,12 @@ REQ: UPS-004, API-002, AGT-001, AGT-004, DOC-006.
 
 REQ: UPS-004, OPS-004.
 
-## ADR-283 — Core web UI bundle budget raised to 425 KiB gzipped; two-tier Suggested upstreams layout (Proposed)
-
-*The number ADR-283 is provisional: it may change when the work is merged with other batches.*
+## ADR-283 — Core web UI bundle budget raised to 425 KiB gzipped; two-tier Suggested upstreams layout (Accepted)
 
 **Context:** API-005, UPS-004, API-011, API-012, ADR-036, ADR-189, ADR-274, ADR-281. After ADR-274 removed the previous dashboard (dropping the core UI bundle from 396.6 to 388.0 KiB), subsequent features (`FailoverTest`, `UpstreamPresets`, dynamic token permissions, i18n) brought the core UI bundle on `main` to **399.7 KiB** of the 400.0 KiB gzipped limit (308 bytes remaining). Meanwhile, the **Suggested upstreams** tab (`UpstreamPresets.svelte`) stacked the 7 installer bundles and 21 individual providers in identical flat rows with no top heading, no provider attribute badges, no configured-state indicators, and an always-"Add" drawer CTA, making it hard to tell the two sections apart.
 
 **Decision:**
-- **Raise the core UI bundle budget from 400 KiB to 425 KiB gzipped** (`ui/scripts/postbuild.mjs`, `spec/07-api-and-ui.md`, `ui/README.md`, `ui/DESIGN-HANDOFF.md`). The other three budgets stay unchanged: each language ≤ 80 KiB, all languages together ≤ 400 KiB, and the translator template ≤ 64 KiB. Container image size remains within the 16 MiB gate (`NFR-001`).
+- **Raise the core UI bundle budget from 400 KiB to 425 KiB gzipped** (`ui/scripts/postbuild.mjs`, `spec/07-api-and-ui.md`, `ui/README.md`, `ui/DESIGN-HANDOFF.md`). The other three budgets stay unchanged: each language ≤ 80 KiB, all languages together ≤ 400 KiB, and the translator template ≤ 64 KiB. The container image gate is 16.25 MiB (ADR-285; `NFR-001`).
 - **Two-tier Suggested upstreams UX (`docs/design/suggested-upstreams-ux.md`):**
   - **Ready-made setups** (top, 2-column card grid): explicitly framed as the installer's complete combinations, with a `Recommended` badge on choice 1, transport/server summaries (raw `strategy: names` in Advanced mode only), and live `In default` / `Added` badges read from stored entries.
   - **Individual providers** (bottom, collapsible disclosure): closed by default in Simple mode and open in Advanced mode (`ADR-036`), with category filter pills (`All`, `Unfiltered`, `Malware`, `Ads`, `Family`), an `Encrypted only` toggle, and protocol/filtering/`Plain DNS only` badges (plus `DNSSEC`/`ECS` in Advanced mode) rendered from the fields `GET /api/v1/presets/upstreams` already returns.
@@ -6324,9 +6322,7 @@ REQ: UPS-004, OPS-004.
 
 REQ: API-005, UPS-004, API-011, API-012.
 
-## ADR-284 — Web UI parity for cluster-shared configuration and proactive GitOps UI guardrails (Proposed)
-
-*The number ADR-284 is provisional: it may change when the work is merged with other batches.*
+## ADR-284 — Web UI parity for cluster-shared configuration and proactive GitOps UI guardrails (Accepted)
 
 **Context:** API-002, API-005, OPS-005, ADR-048, ADR-069, ADR-180, ADR-280. Non-GitOps users running TelltaleDNS reported that many configuration options documented in `telltale.toml` could not be viewed or edited from the web UI, forcing them back to editing files even for hot-reloadable policy settings. At the same time, GitOps users (Argo CD / Flux) needed strong UI guardrails so that adding more configuration editors never allows the UI and Git repository to silently drift or contend with each other.
 
@@ -6368,13 +6364,13 @@ REQ: API-005, UPS-004, API-011, API-012.
 REQ: API-002, API-005, OPS-005.
 
 
-## ADR-285 — The compressed image gate is raised from 16 MiB to 16.25 MiB per architecture (Proposed)
+## ADR-285 — The compressed image gate is raised from 16 MiB to 16.25 MiB per architecture (Accepted)
 
-**Context:** NFR-001, OPS-001, ADR-247, ADR-269, ADR-283, ADR-284. The build of `3da3fb4c` measured 15.94 / 15.16 / 15.39 MiB per architecture (amd64 / arm64 / armv7) with the `image` workflow's size gate. The configuration parity change (ADR-284: sixteen cluster-shared settings with their API operations, the editors for them in the web UI, and the texts in every language) measured, with the full gate's size proxy (the stripped release binary, gzip -9), 16,369,903 B against 16,230,445 B for `3da3fb4c`: 139,458 B (0.13 MiB) more. The proxy has followed the `image` run within about 1 KB so far (+20.5 KB in the proxy was +0.02 MiB in the image), so amd64 is expected near 16.07 MiB, over the gate. arm64 and armv7 have room. A red size gate stops the `image` job's edge push, the chart and any release.
+**Context:** NFR-001, OPS-001, ADR-247, ADR-269, ADR-283, ADR-284. The build of `3da3fb4c` measured 15.94 / 15.16 / 15.39 MiB per architecture (amd64 / arm64 / armv7) with the `image` workflow's size gate. The configuration parity change (ADR-284: sixteen cluster-shared settings with their API operations, the editors for them in the web UI, and the texts in every language) measured, with the full gate's size proxy (the stripped release binary, gzip -9), 16,369,903 B against 16,230,445 B for `3da3fb4c`: 139,458 B (0.13 MiB) more. The proxy followed the `image` run closely (+20.5 KB in the proxy was +0.02 MiB in the image), and the `image` run of `main` at `b800e16` measured 16.07 / 15.29 / 15.52 MiB: over a 16 MiB gate on amd64, under 16.25 on all three. A red size gate stops the `image` job's edge push, the chart and any release.
 
 **Decision:**
 1. **The gate is 16.25 MiB per architecture.** `LIMIT` in `deploy/image/size.py` (which the `image` workflow's gate step and `make image-all` run), the name of that step, the rule in `AGENTS.md` and `CONTRIBUTING.md`, `spec/00`, the v1 gate table and the site pages carry the number. The owner chose to raise the limit slightly, on 2026-12-15, in place of a smaller change set.
-2. **The numbers the `image` run of the pushed head measures replace the expectation above** in the 0.12.0 notes.
+2. **The 0.12.0 notes carry the numbers the `image` run measured** (16.07 / 15.29 / 15.52 MiB).
 
 **Alternatives:**
 - **Trim about 100 KB from the change** (the code of sixteen settings kinds, the embedded API description and the UI assets): not taken; it could not be promised without cutting behaviour the editors offer.
@@ -6383,7 +6379,7 @@ REQ: API-002, API-005, OPS-005.
 - **A limit of 17 MiB:** not taken; the owner asked for a slight rise.
 
 **Consequences:**
-- About 0.18 MiB is left on amd64 (the tightest architecture), expected to be a little under one feature.
+- About 0.18 MiB (16.25 less 16.07) is left on amd64, the tightest architecture: less than one feature.
 - The next change of that size needs E first, or another decision.
 
 REQ: NFR-001, OPS-001.

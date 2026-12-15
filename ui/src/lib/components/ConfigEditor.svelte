@@ -13,6 +13,8 @@
     optionsFor?: (values: Record<string, unknown>) => string[];
     /** `multi` only: an empty list is left out of the body, as for every other kind of field (UPS-013: `backup`). */
     omitEmpty?: boolean;
+    /** `multi` only: when set, offers an explicit "use default / all" toggle so `null` (omitted) and `[]` (explicit empty) are distinct. */
+    nullableLabel?: string;
     /** How `select`/`multi` options read (CLU-013: node IDs by their site or pod). */
     optionLabels?: Record<string, string>;
     placeholder?: string;
@@ -47,12 +49,14 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { api, type S } from '../api';
+  import { api, type EntryPath, type S } from '../api';
   import { num } from '../format';
   import { can } from '../session.svelte';
   import { currentMode } from '../mode.svelte';
+  import { gitops, refreshGitops } from '../gitops.svelte';
   import Drawer from './Drawer.svelte';
   import ErrorNote from './ErrorNote.svelte';
+  import GitopsNotice from './GitopsNotice.svelte';
   import KeepInGit from './KeepInGit.svelte';
   import HelpButton from './HelpButton.svelte';
   import SimulationCard from './SimulationCard.svelte';
@@ -83,9 +87,12 @@
     extraTab,
     presets,
     onopen,
+    nameLabel,
+    namePlaceholder,
+    nameHelp,
   }: {
-    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'reverse_dns' | 'rollout' | 'router' | 'listen_interfaces' | 'outbound_proxy';
-    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'reverse-dns' | 'cluster/rollout-settings' | 'routers' | 'listen-interfaces' | 'outbound-proxy';
+    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'alerts_settings' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'reverse_dns' | 'rollout' | 'router' | 'listen_interfaces' | 'outbound_proxy' | 'kubernetes_map' | 'dnssec' | 'special' | 'slo' | 'upstream_check' | 'local' | 'identify' | 'zone' | 'access' | 'agents' | 'updates' | 'probe' | 'drill' | 'clients_settings' | 'filter_settings' | 'kubernetes_settings';
+    path: EntryPath;
     title: string;
     noun: string;
     fields: Field[];
@@ -120,6 +127,10 @@
     presets?: PresetOption[];
     /** Called when the Add drawer opens so callers can ensure presets are loaded. */
     onopen?: () => void;
+    /** Optional custom label/placeholder/help for the entry's identifier field (e.g. kubernetes_map pattern). */
+    nameLabel?: string;
+    namePlaceholder?: string;
+    nameHelp?: string;
   } = $props();
   let formOut = $state<{ ok: boolean; text: string } | null>(null);
   async function runFormAction() {
@@ -156,7 +167,9 @@
   let activeTab = $state('configured');
   let tablist = $state<HTMLDivElement>();
   let selectedPreset = $state('');
-  const writable = $derived(can(role ?? 'operator'));
+  const roleWritable = $derived(can(role ?? 'operator'));
+  // REQ: OPS-005 (ADR-048) — under cluster GitOps authority, editing in the UI is disabled to prevent drift.
+  const writable = $derived(roleWritable && !gitops.locked);
   const advanced = $derived(currentMode() === 'advanced');
   const shown = $derived(fields.filter((f) => advanced || !f.advanced));
   const pickedPreset = $derived(presets?.find((p) => p.name === selectedPreset) ?? null);
@@ -195,6 +208,7 @@
     void kind;
     void revision;
     void load();
+    void refreshGitops();
   });
 
   const badge: Record<string, [Msg, string]> = {
@@ -218,6 +232,19 @@
     return Object.fromEntries(fields.filter((f) => f.initial !== undefined).map((f) => [f.key, f.initial]));
   }
 
+  function unpackValues(def: Record<string, unknown>, initial: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...initial, ...def };
+    for (const f of fields) {
+      if (!f.key.includes('.')) continue;
+      const [parent, child] = f.key.split('.', 2);
+      const sub = def[parent];
+      if (sub && typeof sub === 'object' && !Array.isArray(sub) && child in (sub as Record<string, unknown>)) {
+        out[f.key] = (sub as Record<string, unknown>)[child];
+      }
+    }
+    return out;
+  }
+
   function open(e?: S['ConfigEntry']) {
     preview = null;
     result = null;
@@ -227,7 +254,7 @@
     if (!e) onopen?.();
     const def = (e?.definition ?? {}) as Record<string, unknown>;
     const initial = e ? {} : initialValues();
-    editing = { name: e?.name ?? '', isNew: !e, values: { ...initial, ...def }, entry: e };
+    editing = { name: e?.name ?? '', isNew: !e, values: unpackValues(def, initial), entry: e };
     texts = Object.fromEntries(fields.filter((f) => f.toText).map((f) => [f.key, f.toText!(editing!.values[f.key])]));
   }
 
@@ -239,7 +266,7 @@
     formOut = null;
     selectedPreset = presetName;
     onopen?.();
-    editing = { name, isNew: true, values: { ...initialValues(), ...values } };
+    editing = { name, isNew: true, values: unpackValues(values, initialValues()) };
     texts = Object.fromEntries(fields.filter((f) => f.toText).map((f) => [f.key, f.toText!(editing!.values[f.key])]));
   }
 
@@ -256,15 +283,28 @@
   }
 
   // The body: the fields shown, with empty ones left out (the defaults apply); other fields of
-  // an existing entry are kept as they were.
+  // an existing entry are kept as they were. Supports dotted nested keys (e.g. `recursive.ipv6`).
   function body(): Record<string, unknown> {
     const v = { ...editing!.values };
     delete v.name;
     for (const k of omit) delete v[k];
     for (const f of fields) if (f.fromText) v[f.key] = f.fromText(texts[f.key] ?? '');
+    const isEmpty = (f: Field, x: unknown) =>
+      x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && (f.type !== 'multi' || f.omitEmpty));
     for (const f of fields) {
       const x = v[f.key];
-      if (x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && (f.type !== 'multi' || f.omitEmpty))) delete v[f.key];
+      if (f.key.includes('.')) {
+        const [parent, child] = f.key.split('.', 2);
+        delete v[f.key];
+        const prev = v[parent];
+        const sub: Record<string, unknown> = prev && typeof prev === 'object' && !Array.isArray(prev) ? { ...(prev as Record<string, unknown>) } : {};
+        if (isEmpty(f, x)) delete sub[child];
+        else sub[child] = x;
+        if (Object.keys(sub).length > 0) v[parent] = sub;
+        else delete v[parent];
+      } else if (isEmpty(f, x)) {
+        delete v[f.key];
+      }
     }
     return v;
   }
@@ -362,6 +402,7 @@
   {/if}
   {#if !extraTab || activeTab === 'configured'}
     <div role={extraTab ? 'tabpanel' : undefined} id={extraTab ? `tabpanel-${kind}-configured` : undefined} aria-labelledby={extraTab ? `tab-${kind}-configured` : undefined}>
+      <GitopsNotice role={role ?? 'operator'} />
       <ErrorNote {error} />
       {#if entries.length === 0}
         <p class="empty">{t('None yet.')}</p>
@@ -376,16 +417,18 @@
                 <tr data-testid="entry-row">
                   <td><strong translate="no">{e.name}</strong><span class="badge {cls}">{label}</span>{#if st}<span class="badge {st.cls}" data-testid="entry-status">{st.text}</span>{/if}{#if says}<p class="entry-note small muted" data-testid="entry-note">{says}</p>{/if}</td>
                   <td class="small muted">{e.definition ? summary(e.definition as Record<string, unknown>) : t('left out of the configuration')}{#if detail && e.definition}{@render detail(e.definition as Record<string, unknown>)}{/if}</td>
-                  {#if writable}
+                  {#if writable || (roleWritable && rowAction)}
                     <td class="actions">
-                      {#if rowAction && e.source !== 'hidden'}
+                      {#if roleWritable && rowAction && e.source !== 'hidden'}
                         <button class="link small" onclick={() => runAction(e.name)}>{rowAction.label}</button>
                       {/if}
-                      {#if e.source !== 'hidden'}<button class="link small" onclick={() => open(e)}>{t('Edit')}</button>{/if}
-                      {#if e.source === 'override' || e.source === 'hidden'}
-                        <button class="link small" disabled={busy} onclick={() => remove(e)}>{t('Revert to the file')}</button>
-                      {:else if !singleton}
-                        <button class="link small danger" disabled={busy} onclick={() => remove(e)}>{t('Remove')}</button>
+                      {#if writable}
+                        {#if e.source !== 'hidden'}<button class="link small" onclick={() => open(e)}>{t('Edit')}</button>{/if}
+                        {#if e.source === 'override' || e.source === 'hidden'}
+                          <button class="link small" disabled={busy} onclick={() => remove(e)}>{t('Revert to the file')}</button>
+                        {:else if !singleton}
+                          <button class="link small danger" disabled={busy} onclick={() => remove(e)}>{t('Remove')}</button>
+                        {/if}
                       {/if}
                     </td>
                   {/if}
@@ -417,6 +460,7 @@
       <button onclick={() => (editing = null)}>{t('Done')}</button>
     {:else}
       <form class="form" onsubmit={check}>
+        <GitopsNotice role={role ?? 'operator'} mode="node" />
         {#if notice}<p class="notice warn small" role="note" data-testid="editor-notice">{notice}</p>{/if}
         {#if editing.isNew && presets && presets.length > 0}
           <label>
@@ -440,8 +484,9 @@
           </label>
         {/if}
         <label>
-          {t('Name')}
-          <input class="mono" bind:value={editing.name} required readonly={!editing.isNew} aria-label={t('Name')} />
+          {nameLabel ?? t('Name')}
+          <input class="mono" bind:value={editing.name} required readonly={!editing.isNew} placeholder={namePlaceholder} aria-label={nameLabel ?? t('Name')} />
+          {#if nameHelp}<span class="muted small">{nameHelp}</span>{/if}
         </label>
         {#each shown as f (f.key)}
           <label>
@@ -453,22 +498,34 @@
               </select>
             {:else if f.type === 'multi'}
               <!-- Values chosen earlier that aren't offered now (a node gone) stay visible. -->
+              {@const isNull = f.nullableLabel != null && editing.values[f.key] == null}
               {@const chosen = (editing.values[f.key] as string[] | undefined) ?? []}
-              <span class="multi" role="group" aria-label={f.label}>
-                {#each [...new Set([...(f.optionsFor?.(editing.values) ?? f.options ?? []), ...chosen])] as o (o)}
-                  {@const arr = (editing.values[f.key] as string[] | undefined) ?? []}
-                  <label class="check" translate={f.optionLabels ? undefined : 'no'}
-                    ><input
-                      type="checkbox"
-                      checked={arr.includes(o)}
-                      onchange={(ev) =>
-                        (editing!.values[f.key] = (ev.currentTarget as HTMLInputElement).checked
-                          ? [...arr, o]
-                          : arr.filter((x) => x !== o))}
-                    />{f.optionLabels?.[o] ?? o}</label
-                  >
-                {/each}
-              </span>
+              {#if f.nullableLabel}
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    checked={isNull}
+                    onchange={(ev) => (editing!.values[f.key] = (ev.currentTarget as HTMLInputElement).checked ? null : [])}
+                  />{f.nullableLabel}
+                </label>
+              {/if}
+              {#if !isNull}
+                <span class="multi" role="group" aria-label={f.label}>
+                  {#each [...new Set([...(f.optionsFor?.(editing.values) ?? f.options ?? []), ...chosen])] as o (o)}
+                    {@const arr = (editing.values[f.key] as string[] | undefined) ?? []}
+                    <label class="check" translate={f.optionLabels ? undefined : 'no'}
+                      ><input
+                        type="checkbox"
+                        checked={arr.includes(o)}
+                        onchange={(ev) =>
+                          (editing!.values[f.key] = (ev.currentTarget as HTMLInputElement).checked
+                            ? [...arr, o]
+                            : arr.filter((x) => x !== o))}
+                      />{f.optionLabels?.[o] ?? o}</label
+                    >
+                  {/each}
+                </span>
+              {/if}
             {:else if f.type === 'lines' && f.fromText}
               <textarea
                 rows="4"

@@ -19,6 +19,7 @@
   import { navigate } from './lib/router.svelte';
   import { currentMode, loadMode, setMode } from './lib/mode.svelte';
   import { loadIconPrefs } from './lib/icons/prefs.svelte';
+  import { syncGitopsFromInfo } from './lib/gitops.svelte';
   import Login from './pages/Login.svelte';
   import Setup from './pages/Setup.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -142,8 +143,8 @@
       // Refreshed every minute: the masked-client-IP banner (OPS-003) can come and go, and at
       // once when maintenance starts or ends (OPS-010). REQ: API-013 — a test language pack compares
       // the server's build with the one it was loaded on.
-      const stop = poll(() => api.info().then((i) => ((info = i), devpack.onBuild?.(i.build?.commit))), 60_000);
-      const changed = () => void api.info().then((i) => (info = i)).catch(() => {});
+      const stop = poll(() => api.info().then((i) => ((info = i), syncGitopsFromInfo(i), devpack.onBuild?.(i.build?.commit))), 60_000);
+      const changed = () => void api.info().then((i) => ((info = i), syncGitopsFromInfo(i))).catch(() => {});
       window.addEventListener('telltale:maintenance-changed', changed);
       return () => {
         stop();

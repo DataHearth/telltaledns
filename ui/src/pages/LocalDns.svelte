@@ -32,17 +32,28 @@
     { key: 'auto_ptr', label: t('Automatic reverse DNS (PTR)'), type: 'bool', initial: true,
       help: t('Generate PTR records for every local A and AAAA record.') },
   ];
-  type ZoneRec = { name: string; type: string; value: string; ttl?: number };
-  const zoneRecordsToText = (v: unknown) =>
-    ((v as ZoneRec[] | undefined) ?? [])
-      .map((r) => `${r.name} ${r.type} ${r.value}${r.ttl != null ? ` ${r.ttl}` : ''}`)
-      .join('\n');
+  type ZoneRec = { name: string; type: string; value: string; ttl?: number | null; node_only?: boolean };
+  // REQ: API-002, DNS-018 — the zone's records are edited as text, one "name TYPE value" per line. The text carries no TTL and no
+  // "this node only" mark: a line that is left as it was keeps what its record had (found again by name, type and value), so saving a
+  // zone that was not changed sends it back as it was; a new line gets the zone's default TTL.
+  let zoneOriginal: ZoneRec[] = [];
+  const zoneKey = (r: { name: string; type: string; value: string }) => `${r.name.toLowerCase()}\n${r.type.toUpperCase()}\n${r.value}`;
+  function zoneRecordsToText(v: unknown): string {
+    zoneOriginal = Array.isArray(v) ? (v as ZoneRec[]) : [];
+    return zoneOriginal.map((r) => `${r.name} ${r.type} ${r.value}`).join('\n');
+  }
   function zoneRecordsFromText(s: string): ZoneRec[] {
+    const left = new Map<string, ZoneRec[]>();
+    for (const r of zoneOriginal) left.set(zoneKey(r), [...(left.get(zoneKey(r)) ?? []), r]);
     const out: ZoneRec[] = [];
     for (const raw of s.split('\n').map((x) => x.trim()).filter(Boolean)) {
       const m = /^(\S+)\s+(A|AAAA|CNAME|PTR|TXT|MX|SRV)\s+(.+)$/i.exec(raw);
       if (!m) throw new Error(t('"{line}": write "name TYPE value" (for example "nas.home.arpa A 192.168.1.10").', { line: raw }));
-      out.push({ name: m[1], type: m[2].toUpperCase(), value: m[3].trim() });
+      const rec: ZoneRec = { name: m[1], type: m[2].toUpperCase(), value: m[3].trim() };
+      const was = left.get(zoneKey(rec))?.shift();
+      if (was?.ttl != null) rec.ttl = was.ttl;
+      if (was?.node_only) rec.node_only = was.node_only;
+      out.push(rec);
     }
     return out;
   }
@@ -56,7 +67,7 @@
   ]);
   let error = $state<unknown>(null);
   // REQ: OPS-005 (ADR-048) — under cluster GitOps authority, editing in the UI is disabled.
-  const canEdit = $derived((session.user?.role === 'admin' || session.user?.role === 'operator') && !gitops.locked);
+  const canEdit = $derived((session.user?.role === 'admin' || session.user?.role === 'operator') && gitops.writable);
   const advanced = $derived(currentMode() === 'advanced');
   const types = $derived(advanced ? ['A', 'AAAA', 'CNAME', 'PTR', 'TXT', 'MX', 'SRV'] : ['A', 'AAAA', 'CNAME']);
   const rowTypes = (rt: string) => (types.includes(rt) ? types : [...types, rt]);

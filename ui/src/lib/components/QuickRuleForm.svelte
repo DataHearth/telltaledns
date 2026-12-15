@@ -39,6 +39,8 @@
   import { tk, tr, type Msg } from '../i18n';
   import T from '../i18n/T.svelte';
   const { t, m } = tr('quickRuleForm');
+  // The words that the mute form and the quick rule form share are one message each.
+  const { t: tc } = tr('common');
 
   let {
     domain = '',
@@ -181,7 +183,7 @@
     { v: '120', l: t('2 hours') },
     { v: 'today', l: t('Until midnight') },
     { v: '1440', l: t('1 day') },
-    { v: 'custom', l: t('Custom date & time…') },
+    { v: 'custom', l: tc('Custom date & time…') },
     { v: 'always', l: t('Until I remove it') },
   ];
   /** An edit can keep the end time the rule has (a new duration counts from now). */
@@ -307,7 +309,7 @@
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
-    if (gitops.locked || !name.trim() || !scopeReady || !durationReady) return;
+    if (gitops.locked || !gitops.known || !name.trim() || !scopeReady || !durationReady) return;
     saving = true;
     error = null;
     saved = '';
@@ -368,17 +370,17 @@
       </select>
     </label>
     {#if duration === 'custom'}
-      <input type="datetime-local" aria-label={t('End date and time')} bind:value={customExpires} oninput={touch} required />
+      <input type="datetime-local" aria-label={tc('End date and time')} bind:value={customExpires} oninput={touch} required />
     {/if}
   </div>
   {#if scope === 'multiple'}
     <div class="multi-scope" data-testid="quick-rule-multiple">
       <label class="field small">
-        {t('Devices (names, IPs or networks, one per line or comma-separated)')}
+        {tc('Devices (names, IPs or networks, one per line or comma-separated)')}
         <textarea
           rows="2"
-          aria-label={t('Devices')}
-          placeholder={t('e.g. kids-tablet, 192.168.1.30, 10.0.5.0/24')}
+          aria-label={tc('Devices (names, IPs or networks, one per line or comma-separated)')}
+          placeholder={tc('e.g. kids-tablet, 192.168.1.30, 10.0.5.0/24')}
           bind:value={multiDevices}
           oninput={touch}
         ></textarea>
@@ -405,7 +407,7 @@
   {/if}
   <div class="row">
     <input class="grow" aria-label={t('Note')} placeholder={t('Note (optional), e.g. Mom\'s game')} bind:value={note} />
-    <button class="primary" disabled={gitops.locked || saving || !name.trim() || !scopeReady || !durationReady}>
+    <button class="primary" disabled={gitops.locked || !gitops.known || saving || !name.trim() || !scopeReady || !durationReady}>
       {saving ? t('Saving…') : rule ? t('Save changes') : t('Save rule')}
     </button>
     {#if rule}<button type="button" class="link" onclick={oncancel}>{t('Cancel')}</button>{/if}

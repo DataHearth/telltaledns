@@ -18,6 +18,8 @@
     /** How `select`/`multi` options read (CLU-013: node IDs by their site or pod). */
     optionLabels?: Record<string, string>;
     placeholder?: string;
+    /** The label read from the draft, where it depends on another value (Alerts: the threshold is days for one condition). */
+    labelFor?: (values: Record<string, unknown>) => string;
     /** A placeholder from the draft, its name, and the entry being edited (T8.2, ADR-181: whether
      *  a router's key is saved). */
     placeholderFor?: (
@@ -30,6 +32,9 @@
     advanced?: boolean;
     /** The value a new entry starts with. */
     initial?: unknown;
+    /** `bool` only: the setting is on by default and the server leaves it out of an entry while it is on, so an
+     *  entry that is edited shows it ticked unless the entry says otherwise (and a ticked box is not written back). */
+    defaultTrue?: boolean;
     /** `lines` fields kept as text while editing and converted on Check (T9.7: schedule
      *  windows as `weekdays 21:00-07:00`). `fromText` throws to report a bad line. */
     toText?: (v: unknown) => string;
@@ -37,6 +42,9 @@
   };
 
   /** REQ: API-002 — a starter preset offered in the Add drawer (e.g. suggested blocklists). */
+  /** The kinds of configuration entry that only an administrator reads (REQ: API-002). */
+  export const ADMIN_READ_KINDS: ReadonlySet<string> = new Set(['access', 'agents', 'updates', 'probe', 'drill', 'clients_settings']);
+
   export type PresetOption = {
     name: string;
     title: string;
@@ -169,7 +177,8 @@
   let selectedPreset = $state('');
   const roleWritable = $derived(can(role ?? 'operator'));
   // REQ: OPS-005 (ADR-048) — under cluster GitOps authority, editing in the UI is disabled to prevent drift.
-  const writable = $derived(roleWritable && !gitops.locked);
+  // The controls wait for the source to be read (`known`), so a Git-managed cluster never draws a button that then goes away.
+  const writable = $derived(roleWritable && gitops.writable);
   const advanced = $derived(currentMode() === 'advanced');
   const shown = $derived(fields.filter((f) => advanced || !f.advanced));
   const pickedPreset = $derived(presets?.find((p) => p.name === selectedPreset) ?? null);
@@ -204,10 +213,13 @@
       error = e;
     }
   }
+  // REQ: API-002 — the server leaves these kinds out of its answer for anyone below admin, so a card for one of them is not
+  // drawn for an operator, and nothing is read for it.
+  const hidden = $derived(ADMIN_READ_KINDS.has(kind) && !can('admin'));
   $effect(() => {
     void kind;
     void revision;
-    void load();
+    if (!hidden) void load();
     void refreshGitops();
   });
 
@@ -232,9 +244,18 @@
     return Object.fromEntries(fields.filter((f) => f.initial !== undefined).map((f) => [f.key, f.initial]));
   }
 
+  /** Whether an entry's definition has the field (a dotted key is looked up inside its parent). */
+  function hasKey(def: Record<string, unknown>, key: string): boolean {
+    if (!key.includes('.')) return key in def;
+    const [parent, child] = key.split('.', 2);
+    const sub = def[parent];
+    return !!sub && typeof sub === 'object' && !Array.isArray(sub) && child in (sub as Record<string, unknown>);
+  }
+
   function unpackValues(def: Record<string, unknown>, initial: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = { ...initial, ...def };
     for (const f of fields) {
+      if (f.defaultTrue && !hasKey(def, f.key)) out[f.key] = true;
       if (!f.key.includes('.')) continue;
       const [parent, child] = f.key.split('.', 2);
       const sub = def[parent];
@@ -291,8 +312,10 @@
     for (const f of fields) if (f.fromText) v[f.key] = f.fromText(texts[f.key] ?? '');
     const isEmpty = (f: Field, x: unknown) =>
       x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && (f.type !== 'multi' || f.omitEmpty));
+    const stored = (editing!.entry?.definition ?? {}) as Record<string, unknown>;
     for (const f of fields) {
-      const x = v[f.key];
+      // A default-on setting that the entry never had and that is still on is not written (the entry stays as the server has it).
+      const x = f.defaultTrue && !editing!.isNew && v[f.key] === true && !hasKey(stored, f.key) ? undefined : v[f.key];
       if (f.key.includes('.')) {
         const [parent, child] = f.key.split('.', 2);
         delete v[f.key];
@@ -365,6 +388,7 @@
   const toLines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 </script>
 
+{#if !hidden}
 <section class="card" data-testid={`editor-${kind}`}>
   <div class="head">
     <h2>{title}{#if help}<HelpButton id={help} />{:else}<HelpButton id="config-sources" />{/if}</h2>
@@ -451,6 +475,7 @@
   {/if}
   {#if caption}<p class="muted small caption">{@render caption()}</p>{/if}
 </section>
+{/if}
 
 {#if editing}
   <Drawer title={editing.isNew ? t('Add {noun}', { noun }) : `${noun}: ${editing.name}`} onclose={() => (editing = null)}>
@@ -489,10 +514,11 @@
           {#if nameHelp}<span class="muted small">{nameHelp}</span>{/if}
         </label>
         {#each shown as f (f.key)}
+          {@const label = f.labelFor?.(editing.values) ?? f.label}
           <label>
-            {f.label}
+            {label}
             {#if f.type === 'select'}
-              <select bind:value={editing.values[f.key]} aria-label={f.label}>
+              <select bind:value={editing.values[f.key]} aria-label={label}>
                 <option value={undefined}>{t('(default)')}</option>
                 {#each f.options ?? [] as o (o)}<option value={o} translate="no">{f.optionLabels?.[o] ?? o}</option>{/each}
               </select>
@@ -510,7 +536,7 @@
                 </label>
               {/if}
               {#if !isNull}
-                <span class="multi" role="group" aria-label={f.label}>
+                <span class="multi" role="group" aria-label={label}>
                   {#each [...new Set([...(f.optionsFor?.(editing.values) ?? f.options ?? []), ...chosen])] as o (o)}
                     {@const arr = (editing.values[f.key] as string[] | undefined) ?? []}
                     <label class="check" translate={f.optionLabels ? undefined : 'no'}
@@ -531,7 +557,7 @@
                 rows="4"
                 class="mono"
                 placeholder={f.placeholder}
-                aria-label={f.label}
+                aria-label={label}
                 bind:value={texts[f.key]}
               ></textarea>
             {:else if f.type === 'lines'}
@@ -539,15 +565,15 @@
                 rows="4"
                 class="mono"
                 placeholder={f.placeholder}
-                aria-label={f.label}
+                aria-label={label}
                 value={lines(editing.values[f.key])}
                 oninput={(ev) => (editing!.values[f.key] = toLines((ev.currentTarget as HTMLTextAreaElement).value))}
               ></textarea>
             {:else if f.type === 'bool'}
-              <input type="checkbox" role="switch" bind:checked={editing.values[f.key] as boolean} aria-label={f.label} />
+              <input type="checkbox" role="switch" bind:checked={editing.values[f.key] as boolean} aria-label={label} />
             {:else if f.type === 'number'}
               <!-- step="any": thresholds such as 0.5 % are allowed. -->
-              <input type="number" step="any" bind:value={editing.values[f.key]} placeholder={f.placeholder} aria-label={f.label} />
+              <input type="number" step="any" bind:value={editing.values[f.key]} placeholder={f.placeholder} aria-label={label} />
             {:else if f.type === 'secret'}
               <!-- T8.2 (ADR-181): sent once, saved to a file by the server, never read back. -->
               <input
@@ -556,14 +582,14 @@
                 class="mono"
                 bind:value={editing.values[f.key]}
                 placeholder={f.placeholderFor?.(editing.values, editing.name, editing.entry) ?? f.placeholder}
-                aria-label={f.label}
+                aria-label={label}
               />
             {:else}
               <input
                 class="mono"
                 bind:value={editing.values[f.key]}
                 placeholder={f.placeholderFor?.(editing.values, editing.name, editing.entry) ?? f.placeholder}
-                aria-label={f.label}
+                aria-label={label}
               />
             {/if}
             {#if f.help}<span class="muted small">{f.help}</span>{/if}

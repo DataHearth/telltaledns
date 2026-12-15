@@ -320,11 +320,6 @@ export const api = {
       query: { dryRun: dryRun || undefined },
       headers: dryRun ? {} : { 'idempotency-key': newKey() },
     }),
-  deleteWorkloadGroup: (key: string, dryRun = false) =>
-    call<S['ConfigChange']>('DELETE', `/kubernetes/map/${key.split('/').map(encodeURIComponent).join('/')}`, {
-      query: { dryRun: dryRun || undefined },
-      headers: dryRun ? {} : { 'idempotency-key': newKey() },
-    }),
   // REQ: OBS-024 (T13.1) — what a whole shared configuration would have done.
   simulate: (body: S['SimulateRequest']) => post<S['Simulation']>('/simulate', body),
   cluster: () => get<S['ClusterView']>('/cluster'),

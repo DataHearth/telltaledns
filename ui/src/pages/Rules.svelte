@@ -24,7 +24,7 @@
   let edited = $state('');
   let keepInGit = $state<string | null>(null);
   // REQ: OPS-005 (ADR-048) — under cluster GitOps authority, editing rules in the UI is disabled.
-  const writable = $derived(can('operator') && !gitops.locked);
+  const writable = $derived(can('operator') && gitops.writable);
 
   async function load() {
     try {

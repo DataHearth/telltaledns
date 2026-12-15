@@ -64,7 +64,8 @@
     { key: 'to', label: t('Send to'), type: 'multi', options: destinations },
     { key: 'for_secs', label: t('For at least (seconds)'), type: 'number', placeholder: '60',
       help: t('How long the condition must hold before the alert goes out, so short blips stay quiet.') },
-    { key: 'threshold', label: t('Threshold'), type: 'number', placeholder: t('5 (servfail_rate), 90 (disk_full), 14 (cert_expiring)'), advanced: true,
+    { key: 'threshold', label: t('Threshold (%)'), type: 'number', placeholder: t('5 (servfail_rate) or 90 (disk_full)'), advanced: true,
+      labelFor: (v) => (v.when === 'cert_expiring' ? t('Days before expiry') : t('Threshold (%)')),
       help: t('Percent for servfail_rate (default 5) and disk_full (default 90); days for cert_expiring (default 14).') },
     { key: 'enabled', label: t('On'), type: 'bool', initial: true },
   ]);

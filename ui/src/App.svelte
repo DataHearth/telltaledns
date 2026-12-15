@@ -2,7 +2,7 @@
   // REQ: API-005 — the embedded web UI: sign-in/setup gate, navigation, pages.
   import type { Component } from 'svelte';
   import { api, type S } from './lib/api';
-  import { session, refreshSession, signOut } from './lib/session.svelte';
+  import { session, refreshSession, signOut, can } from './lib/session.svelte';
   import { route, href } from './lib/router.svelte';
   import { poll } from './lib/poll';
   import { registerRoutes } from './lib/routes';
@@ -19,7 +19,7 @@
   import { navigate } from './lib/router.svelte';
   import { currentMode, loadMode, setMode } from './lib/mode.svelte';
   import { loadIconPrefs } from './lib/icons/prefs.svelte';
-  import { syncGitopsFromInfo } from './lib/gitops.svelte';
+  import { ensureGitops, syncGitopsFromInfo } from './lib/gitops.svelte';
   import Login from './pages/Login.svelte';
   import Setup from './pages/Setup.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -136,6 +136,11 @@
     void session.user?.username;
     loadMode();
     loadIconPrefs();
+  });
+
+  // REQ: OPS-005 — an operator's editors wait for the configuration source (Git or not) before they draw a write control.
+  $effect(() => {
+    if (session.user && can('operator')) void ensureGitops();
   });
 
   $effect(() => {

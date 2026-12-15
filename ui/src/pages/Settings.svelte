@@ -211,7 +211,7 @@
   ];
   const accessFields: Field[] = [
     { key: 'allowed_networks', label: t('Allowed client networks'), type: 'lines', placeholder: '10.0.0.0/8\n192.168.0.0/16',
-      help: t('One CIDR per line. Clients outside these networks receive REFUSED. Avoid 0.0.0.0/0 or ::/0 (open resolver).') },
+      help: t('One CIDR per line. Clients outside these networks receive REFUSED. 0.0.0.0/0 or ::/0 allows every address.') },
   ];
   const agentsFields: Field[] = [
     { key: 'enabled', label: t('Allow agent tokens'), type: 'bool', initial: true,
@@ -1363,10 +1363,10 @@
       {/snippet}
     </ConfigEditor>
     <!-- REQ: DNS-011, DNS-019, OBS-026, API-002 (ADR-284) — `[dnssec]`, `[special]`, `[slo]`. -->
-    <ConfigEditor kind="dnssec" path="dnssec" singleton title={t('DNSSEC validation')} noun={t('DNSSEC settings')} fields={dnssecFields}
-      summary={(d) => String(d.mode ?? 'off')} />
+    <ConfigEditor kind="dnssec" path="dnssec" singleton role="admin" title={t('DNSSEC validation')} noun={t('DNSSEC settings')} fields={dnssecFields}
+      summary={(d) => (d.mode && d.mode !== 'off' ? String(d.mode) : t('off'))} />
     <ConfigEditor kind="special" path="special" singleton title={t('Special names')} noun={t('special-name settings')} fields={specialFields}
-      summary={(d) => [d.block_firefox_canary !== false ? 'Firefox canary' : '', d.private_ptr_nxdomain !== false ? 'private PTR' : '', d.localhost !== false ? 'localhost' : '', d.refuse_chaos !== false ? 'CHAOS' : '', d.resolver_arpa !== false ? 'resolver.arpa' : ''].filter(Boolean).join(' · ') || t('all off')} />
+      summary={(d) => [d.block_firefox_canary !== false ? t('Firefox canary') : '', d.private_ptr_nxdomain !== false ? t('private PTR') : '', d.localhost !== false ? t('localhost') : '', d.refuse_chaos !== false ? t('CHAOS') : '', d.resolver_arpa !== false ? t('resolver.arpa') : ''].filter(Boolean).join(' · ') || t('all off')} />
     <ConfigEditor kind="slo" path="slo-settings" singleton title={t('Service level objectives (SLO)')} noun={t('SLO settings')} fields={sloFields}
       summary={(d) => d.enabled === false ? t('off') : t('{avail}% availability · {lat}% ≤ {ms} ms ({days} d)', { avail: String(d.availability_target ?? 99.9), lat: String(d.latency_target ?? 99), ms: String(d.latency_ms ?? 250), days: String(d.window_days ?? 30) })} />
   {:else if tab === 'backup' && can('admin')}

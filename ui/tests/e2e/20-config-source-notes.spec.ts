@@ -48,7 +48,7 @@ const DEFINITION: Record<string, Record<string, unknown>> = {
   exclusions: { enabled: false, names: ['ntp.org'], clients: [] },
   reverse_dns: { enabled: false },
   simulate: { enabled: false },
-  kubernetes_map: { group: 'default' },
+  kubernetes_map: { group: 'media-apps' },
   dnssec: { mode: 'off' },
   special: { block_firefox_canary: true },
   slo: { enabled: true, availability_target: 99.9, latency_target: 99, latency_ms: 250, window_days: 30 },

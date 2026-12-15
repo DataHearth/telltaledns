@@ -34,7 +34,7 @@
     { key: 'mode', label: t('Mode'), type: 'select', options: ['enforce', 'shadow'], initial: 'enforce',
       help: t('enforce: it blocks. shadow: it never blocks; the page shows what it would have blocked, so you can judge it first.') },
     { key: 'refresh_secs', label: t('Check for updates every (seconds)'), type: 'number', placeholder: '86400', advanced: true },
-    { key: 'max_bytes', label: t('Maximum download size'), type: 'text', placeholder: '64MiB', advanced: true,
+    { key: 'max_bytes', label: t('Maximum download size'), type: 'text', placeholder: '67108864', advanced: true,
       help: t('Byte count or size like 64MiB (between 1KiB and 1GiB). Overrides the global limit.') },
     // REQ: OBS-023 (T12.3)
     { key: 'stale_after_days', label: t('Flag stale after (days)'), type: 'number', placeholder: '30', advanced: true,
@@ -47,7 +47,7 @@
       help: t('0 disables stale-list checks.') },
     { key: 'max_regexes', label: t('Max regex rules'), type: 'number', placeholder: '1000',
       help: t('0 removes the limit. Extra regexes are skipped in list order.') },
-    { key: 'max_list_bytes', label: t('Max download size'), type: 'text', placeholder: '64MiB' },
+    { key: 'max_list_bytes', label: t('Max download size'), type: 'text', placeholder: '67108864' },
     { key: 'max_invalid_percent', label: t('Max invalid lines (%)'), type: 'number', placeholder: '50', advanced: true },
     { key: 'max_shrink_percent', label: t('Max shrink before holding (%)'), type: 'number', placeholder: '50', advanced: true,
       help: t('100 disables shrink protection.') },
@@ -55,7 +55,7 @@
     { key: 'fetch_timeout_secs', label: t('Download timeout (seconds)'), type: 'number', placeholder: '120', advanced: true },
     { key: 'fetch_retries', label: t('Download retries'), type: 'number', placeholder: '3', advanced: true },
     { key: 'allow_link_local_urls', label: t('Allow link-local list URLs'), type: 'bool', advanced: true,
-      help: t('Allow 169.254.0.0/16 and fe80::/10 list URLs. Leave off in cloud environments.') },
+      help: t('Allow 169.254.0.0/16 and fe80::/10 list URLs. Off by default.') },
   ];
 
   let lists = $state<S['ListInfo'][]>([]);
@@ -126,7 +126,7 @@
   let authorityChecked = $state(false);
   let presetError = $state<unknown>(null);
   let presetBusy = $state(false);
-  const presetWritable = $derived(writable && authorityChecked && !gitops.locked);
+  const presetWritable = $derived(writable && authorityChecked && gitops.writable);
   let editorRevision = $state(0);
   let editor = $state<ConfigEditor | null>(null);
   const configured = (p: S['ListPreset']) => lists.some(l => l.name === p.name || l.source === p.url);

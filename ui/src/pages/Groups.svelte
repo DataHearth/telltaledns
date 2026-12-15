@@ -8,9 +8,9 @@
   import HelpButton from '../lib/components/HelpButton.svelte';
   import { currentMode } from '../lib/mode.svelte';
   import ConfigEditor, { type Field } from '../lib/components/ConfigEditor.svelte';
-  import ClientChip from '../lib/components/ClientChip.svelte';
+  import ClientChip, { DEVICE_KIND_TEXT } from '../lib/components/ClientChip.svelte';
   import { loadWorkloads, workloads } from '../lib/workloads.svelte';
-  import { tr } from '../lib/i18n';
+  import { tk, tr } from '../lib/i18n';
   // REQ: API-005 — a group's top names are keyed by the name and its occurrence: two names can read alike.
   import { keyed } from '../lib/keys';
   import T from '../lib/i18n/T.svelte';
@@ -101,30 +101,8 @@
     'camera', 'doorbell', 'plug', 'bulb', 'thermostat', 'hub', 'vacuum', 'printer',
     'nas', 'network', 'appliance', 'wearable', 'car', 'other',
   ];
-  const deviceClassLabels: Record<string, string> = {
-    phone: t('Phone'),
-    tablet: t('Tablet'),
-    laptop: t('Laptop'),
-    desktop: t('Desktop'),
-    tv: t('TV'),
-    streaming: t('Streaming device'),
-    speaker: t('Speaker'),
-    console: t('Game console'),
-    camera: t('Camera'),
-    doorbell: t('Doorbell'),
-    plug: t('Smart plug'),
-    bulb: t('Smart bulb'),
-    thermostat: t('Thermostat'),
-    hub: t('Smart-home hub'),
-    vacuum: t('Robot vacuum'),
-    printer: t('Printer'),
-    nas: t('NAS'),
-    network: t('Network gear'),
-    appliance: t('Appliance'),
-    wearable: t('Wearable'),
-    car: t('Car'),
-    other: t('Other'),
-  };
+  // The kinds are named as the device drawer names them (one set of words for the same thing).
+  const deviceClassLabels: Record<string, string> = Object.fromEntries(deviceClasses.map((k) => [k, tk(DEVICE_KIND_TEXT[k])]));
 
   // REQ: API-002 (T7.5) — add and change groups here.
   const groupFields = $derived<Field[]>([

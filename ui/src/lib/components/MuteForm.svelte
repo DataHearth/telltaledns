@@ -10,6 +10,8 @@
   import { tk, tr, type Msg } from '../i18n';
   import T from '../i18n/T.svelte';
   const { t, tn, m } = tr('muteForm');
+  // The words that the mute form and the quick rule form share are one message each.
+  const { t: tc } = tr('common');
 
   type MuteDef = { devices?: string[]; groups?: string[]; kinds?: string[]; expires?: string; note?: string };
 
@@ -43,7 +45,7 @@
     { v: '1d', l: t('1 day'), ms: 86_400_000 },
     { v: '1w', l: t('1 week'), ms: 7 * 86_400_000 },
     { v: '30d', l: t('30 days'), ms: 30 * 86_400_000 },
-    { v: 'custom', l: t('Custom date & time…'), ms: null },
+    { v: 'custom', l: tc('Custom date & time…'), ms: null },
     { v: 'never', l: t('Until I remove it'), ms: null },
   ];
 
@@ -238,13 +240,13 @@
       />
     </label>
   {/if}
-  <label class="small field">{t('Devices (names, IPs or networks, one per line or comma-separated)')}
+  <label class="small field">{tc('Devices (names, IPs or networks, one per line or comma-separated)')}
     <textarea
       class="mono"
       rows={finding && deviceList.length <= 1 ? 1 : 2}
       bind:value={devicesText}
-      aria-label={t('Device')}
-      placeholder={t('e.g. lg-tv, 192.168.1.30, 10.0.5.0/24')}
+      aria-label={tc('Devices (names, IPs or networks, one per line or comma-separated)')}
+      placeholder={tc('e.g. kids-tablet, 192.168.1.30, 10.0.5.0/24')}
     ></textarea>
   </label>
   {#if groupOptions.length > 0}
@@ -274,7 +276,7 @@
       </select>
     </label>
     {#if duration === 'custom'}
-      <input type="datetime-local" aria-label={t('End date and time')} bind:value={customExpires} required />
+      <input type="datetime-local" aria-label={tc('End date and time')} bind:value={customExpires} required />
     {/if}
     <input class="grow" aria-label={t('Note')} placeholder={t('Why (optional), e.g. hourly reverse-DNS sweep')} maxlength="200" bind:value={note} />
   </div>

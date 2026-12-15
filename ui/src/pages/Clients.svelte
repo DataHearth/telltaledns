@@ -117,7 +117,7 @@
   let error = $state<unknown>(null);
   let pageKeepInGit = $state('');
   // REQ: OPS-005 (ADR-048) — under cluster GitOps authority, device edits in the UI are disabled.
-  const canEdit = $derived((session.user?.role === 'admin' || session.user?.role === 'operator') && !gitops.locked);
+  const canEdit = $derived((session.user?.role === 'admin' || session.user?.role === 'operator') && gitops.writable);
   const gitOf = (r: S['ClientChange']) => (r as S['ClientChange'] & { keepInGit?: string | null }).keepInGit ?? '';
 
   // REQ: FLT-017 — [[kubernetes.map]] rules editor fields (reactive to loaded groups).

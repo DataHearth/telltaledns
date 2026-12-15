@@ -171,7 +171,7 @@
   let keepInGit = $state('');
 
   // REQ: OPS-005 (ADR-048) — under cluster GitOps authority, device/workload edits are disabled.
-  const canEdit = $derived((session.user?.role === 'admin' || session.user?.role === 'operator') && !gitops.locked);
+  const canEdit = $derived((session.user?.role === 'admin' || session.user?.role === 'operator') && gitops.writable);
 
   function close() {
     open = false;

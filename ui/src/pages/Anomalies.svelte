@@ -51,9 +51,9 @@
     return !!x && Date.parse(x) <= Date.now();
   };
   // REQ: OPS-005 (ADR-048) — acknowledging findings is operational state (stays enabled under GitOps);
-  // anomaly mutes are configuration (`[[anomaly_mute]]`), so editing them is gated on `!gitops.locked`.
+  // anomaly mutes are configuration (`[[anomaly_mute]]`), so editing them is gated on `gitops.writable`.
   const writable = $derived(can('operator'));
-  const canEditMutes = $derived(writable && !gitops.locked);
+  const canEditMutes = $derived(writable && gitops.writable);
   let busy = $state(false);
   let actionError = $state<unknown>(null);
   let reloadTick = $state(0);

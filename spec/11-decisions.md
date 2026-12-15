@@ -6366,3 +6366,24 @@ REQ: API-005, UPS-004, API-011, API-012.
 - Core UI bundle remains within the 425 KiB gzipped cap (ADR-283).
 
 REQ: API-002, API-005, OPS-005.
+
+
+## ADR-285 — The compressed image gate is raised from 16 MiB to 16.25 MiB per architecture (Proposed)
+
+**Context:** NFR-001, OPS-001, ADR-247, ADR-269, ADR-283, ADR-284. The build of `3da3fb4c` measured 15.94 / 15.16 / 15.39 MiB per architecture (amd64 / arm64 / armv7) with the `image` workflow's size gate. The configuration parity change (ADR-284: sixteen cluster-shared settings with their API operations, the editors for them in the web UI, and the texts in every language) measured, with the full gate's size proxy (the stripped release binary, gzip -9), 16,369,903 B against 16,230,445 B for `3da3fb4c`: 139,458 B (0.13 MiB) more. The proxy has followed the `image` run within about 1 KB so far (+20.5 KB in the proxy was +0.02 MiB in the image), so amd64 is expected near 16.07 MiB, over the gate. arm64 and armv7 have room. A red size gate stops the `image` job's edge push, the chart and any release.
+
+**Decision:**
+1. **The gate is 16.25 MiB per architecture.** `LIMIT` in `deploy/image/size.py` (which the `image` workflow's gate step and `make image-all` run), the name of that step, the rule in `AGENTS.md` and `CONTRIBUTING.md`, `spec/00`, the v1 gate table and the site pages carry the number. The owner chose to raise the limit slightly, on 2026-12-15, in place of a smaller change set.
+2. **The numbers the `image` run of the pushed head measures replace the expectation above** in the 0.12.0 notes.
+
+**Alternatives:**
+- **Trim about 100 KB from the change** (the code of sixteen settings kinds, the embedded API description and the UI assets): not taken; it could not be promised without cutting behaviour the editors offer.
+- **Land the UI field parity and the Git guardrails now, and the sixteen settings kinds in a later release:** not taken.
+- **E of ADR-269, the cold modules of the `telltale` binary crate (`ctl`, `api_backend`, `federated`, `http`, `replication`, `drill`, `kubernetes`, `routers`, the two importers) in a size-optimized crate of their own:** estimated at -0.5 to -1.0 MiB there; still open, and the lasting way to win room back.
+- **A limit of 17 MiB:** not taken; the owner asked for a slight rise.
+
+**Consequences:**
+- About 0.18 MiB is left on amd64 (the tightest architecture), expected to be a little under one feature.
+- The next change of that size needs E first, or another decision.
+
+REQ: NFR-001, OPS-001.

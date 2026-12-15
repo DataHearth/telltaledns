@@ -7062,6 +7062,9 @@ fn singleton_section(kind: ManagedKind, cfg: &telltale_config::Config) -> serde_
     val
 }
 
+/// REQ: OBS-010, API-002 (ADR-284) — the longest `[alerts] interval_secs` a write sets: one day.
+const MAX_ALERTS_INTERVAL_SECS: u32 = 86_400;
+
 /// What a one-of kind is called in messages.
 fn singleton_noun(kind: ManagedKind) -> &'static str {
     match kind {
@@ -7249,6 +7252,14 @@ fn singleton_store(
         text
     } else if kind == ManagedKind::AlertsSettings {
         let x: crate::managed::AlertsSettings = serde_json::from_value(v.clone()).map_err(bad)?;
+        // REQ: OBS-010, API-002 (ADR-284) — the lower bound is the configuration's; a check
+        // interval is also at most a day.
+        if x.interval_secs > MAX_ALERTS_INTERVAL_SECS {
+            return Err(Problem::new(
+                Code::InvalidConfig,
+                format!("`interval_secs`: at most {MAX_ALERTS_INTERVAL_SECS} seconds (24 hours)"),
+            ));
+        }
         let text = serde_json::to_string(&x).unwrap_or_default();
         entries.alerts_settings = Some(x);
         text
@@ -7268,6 +7279,23 @@ fn singleton_store(
             drop_empty_str(o, "index_url");
         }
         let x: telltale_config::UpdatesConfig = serde_json::from_value(normalized).map_err(bad)?;
+        // REQ: OPS-004, API-002 (ADR-284) — the release index is read over http or https, from an
+        // address that carries no user name or password.
+        if let Some(u) = x.index_url.as_ref() {
+            let text = u.as_str();
+            let scheme_ok = text.split_once("://").is_some_and(|(s, _)| {
+                s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")
+            });
+            let has_userinfo =
+                telltale_config::url_secrets::split(text, telltale_config::url_secrets::Shape::Web)
+                    .is_some_and(|p| p.userinfo.is_some());
+            if !scheme_ok || has_userinfo {
+                return Err(Problem::new(
+                    Code::InvalidConfig,
+                    "`index_url`: an http:// or https:// address without a user name or password",
+                ));
+            }
+        }
         let text = serde_json::to_string(&x).unwrap_or_default();
         entries.updates = Some(x);
         text
@@ -7306,8 +7334,12 @@ fn singleton_store(
         entries.filter_settings = Some(x);
         text
     } else if kind == ManagedKind::KubernetesSettings {
+        reject_file_field("enabled")?;
+        reject_file_field("map")?;
         let mut normalized = v.clone();
         if let Some(o) = normalized.as_object_mut() {
+            o.remove("enabled");
+            o.remove("map");
             drop_empty_str(o, "default_group");
             drop_empty_str(o, "label");
         }
@@ -7514,6 +7546,25 @@ fn plan_singleton(
         base: file,
         inherited,
     })
+}
+
+/// REQ: DNS-018, API-002 (ADR-284) — the name a zone is kept under for a write to `name`: the
+/// spelling of a zone that already exists (in the files, in effect, or stored through the API) when
+/// it matches without regard to case; otherwise `name` in lower case.
+fn zone_key(
+    name: &str,
+    file: &telltale_config::Config,
+    in_effect: &telltale_config::Config,
+    entries: &crate::managed::Entries,
+) -> String {
+    let same = |n: &str| n.eq_ignore_ascii_case(name);
+    file.zone
+        .iter()
+        .map(|z| z.name.as_str())
+        .chain(in_effect.zone.iter().map(|z| z.name.as_str()))
+        .chain(entries.zones.iter().map(|(n, _)| n.as_str()))
+        .find(|n| same(n))
+        .map_or_else(|| name.to_ascii_lowercase(), str::to_owned)
 }
 
 /// REQ: OBS-038, FLT-005 (GitHub issue #200) — the end of a mute being written has to be a time
@@ -8211,6 +8262,13 @@ fn plan_override(
         crate::managed::merge_with(&file, &entries, true).unwrap_or_else(|_| (*file).clone())
     });
     let before_cfg = base_cfg.as_ref().unwrap_or(&own_cfg);
+    // REQ: DNS-018, API-002 (ADR-284) — zone names compare without regard to case: a write under
+    // `Home.Example.COM` finds the zone `home.example.com` (a new zone is stored in lower case).
+    let name = if w.kind == ManagedKind::Zone {
+        zone_key(&name, &file, before_cfg, &entries)
+    } else {
+        name
+    };
     // REQ: API-002, T8.2 (ADR-181) — routers are an administrator's (checked again here, where
     // every write is planned; `do_write_managed` checks before a body's keys are looked at).
     router_guard(w)?;
@@ -8371,8 +8429,8 @@ fn plan_override(
         ManagedKind::KubernetesMap => {
             kubernetes_map_step(&name, w.body.as_ref(), &file, before_cfg, &mut entries)?
         }
-        // REQ: DNS-018, API-002 (ADR-284) — inline authoritative zones (`[[zone]]`); `file` is
-        // refused through the API so arbitrary host files cannot be read (ADR-180).
+        // REQ: DNS-018, API-002 (ADR-284) — inline authoritative zones (`[[zone]]`); a zone's
+        // `file` is set in the configuration file only.
         ManagedKind::Zone => {
             if let Some(b) = w.body.as_ref()
                 && b.get("file").is_some_and(|v| {
@@ -8421,6 +8479,15 @@ fn plan_override(
             };
             Problem::new(Code::InvalidConfig, errs.join("; "))
         })?;
+    // REQ: DNS-018, API-002 (ADR-284) — the zone's records are read as the reload reads them (a
+    // value of the type, a CNAME alone at its name), so a record that wouldn't load is refused
+    // here, before anything is stored.
+    if w.kind == ManagedKind::Zone && w.body.is_some() {
+        let mut only = merged.clone();
+        only.zone.retain(|z| z.name.as_str() == name);
+        crate::server::load_zones(&only)
+            .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
+    }
     // REQ: UPS-007, API-002 (ADR-273) — a shared `default` is not kept on one node only. A `default`
     // the config file itself keeps on one node (none shared before the write) is edited as before,
     // and a DELETE that reverts to the files' entry is not a write of one.
@@ -10385,9 +10452,10 @@ mod ratelimit_tests {
 
     /// REQ: API-002, OPS-005 (ADR-284) — Wave 2 singleton sections override, revert, preserve
     /// file-only fields (`trust_anchors_file`, `hosts_files`, `signatures_file`, `compile_*`,
-    /// `kubernetes.enabled`, `alerts.rule`), and emit valid `[section]` TOML for `keepInGit`.
+    /// `kubernetes.enabled`, `alerts.rule`), and emit valid `[section]` TOML for `keepInGit`. One
+    /// fixture covers all 15 Wave 2 singletons.
     #[test]
-    #[allow(clippy::too_many_lines)] // tests all 15 Wave 2 singletons in one fixture
+    #[allow(clippy::too_many_lines)]
     fn api_002_wave2_singletons_override_preserve_file_fields_and_keep_in_git() {
         let f = file(
             r#"[dnssec]
@@ -10424,7 +10492,7 @@ interval_secs = 30
                 &f,
                 &mut entries,
                 Some(
-                    &serde_json::json!({ "mode": "validate", "trust_anchors_file": "/etc/passwd" })
+                    &serde_json::json!({ "mode": "validate", "trust_anchors_file": "/data/other.key" })
                 ),
             )
             .is_err()
@@ -10462,7 +10530,7 @@ interval_secs = 30
                 ManagedKind::Local,
                 &f,
                 &mut entries,
-                Some(&serde_json::json!({ "hosts_files": ["/etc/shadow"] })),
+                Some(&serde_json::json!({ "hosts_files": ["/data/other-hosts"] })),
             )
             .is_err()
         );
@@ -10483,7 +10551,7 @@ interval_secs = 30
                 ManagedKind::Identify,
                 &f,
                 &mut entries,
-                Some(&serde_json::json!({ "signatures_file": "/tmp/evil.toml" })),
+                Some(&serde_json::json!({ "signatures_file": "/data/other.toml" })),
             )
             .is_err()
         );

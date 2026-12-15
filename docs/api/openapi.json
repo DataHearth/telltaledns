@@ -15,7 +15,7 @@
           "system"
         ],
         "summary": "Change resolver access control networks (API-002).",
-        "description": "The body has the same fields as `[access]` in `telltale.toml`: `allowed_networks` (CIDR list).\nIncluding `0.0.0.0/0` or `::/0` produces an open-resolver warning. Admins only; never for agents.",
+        "description": "The body has the same fields as `[access]` in `telltale.toml`: `allowed_networks` (CIDR list).\nIncluding `0.0.0.0/0` or `::/0` produces an open-resolver warning. The list also limits who may\nreach the API and the web interface, so one that leaves out the address of the request itself\nis refused (422, a dry run too). Admins only; never for agents.",
         "operationId": "put_access",
         "parameters": [
           {
@@ -98,7 +98,7 @@
             }
           },
           "422": {
-            "description": "A CIDR is invalid or `allowed_networks` is empty.",
+            "description": "A CIDR is invalid, `allowed_networks` is empty, or it doesn't include the address of this request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -896,7 +896,7 @@
           "config"
         ],
         "summary": "Change the alert evaluation interval (OBS-010).",
-        "description": "Sets `[alerts] interval_secs` (minimum 5 seconds, default 30) without modifying alert\ndestinations or alert rules. Applies across the cluster until reverted.",
+        "description": "Sets `[alerts] interval_secs` (5 seconds to 24 hours, default 30) without modifying alert\ndestinations or alert rules. Applies across the cluster until reverted.",
         "operationId": "put_alerts_settings",
         "parameters": [
           {
@@ -4369,7 +4369,7 @@
           "config"
         ],
         "summary": "The configuration's upstreams, upstream groups, lists, and groups, with their sources.",
-        "description": "Each definition in effect, with the same fields as in `telltale.toml`, and where it comes\nfrom (ADR-069): `file`, `added` (made through the UI or API), `override` (replaces the\nconfig files' entry of the same name), or `hidden` (the files' entry is left out; listed so\nit can be brought back). `DELETE` on an override's or a hidden entry's path brings the\nfiles' version back. Credentials in a definition are not shown back, to anyone, an\nadministrator included: an upstream's `headers` values and `args` read `(hidden)` (the names\nand the number of arguments stay), and the password of the user part and every query value of\nan upstream's `url`, `proxy` and `relay`, of a list's or an alert destination's `url` and of a\nforwarded domain's servers read `(hidden)` (scheme, host, port and path stay). Writing a\ndefinition back as it was read keeps the stored value of each, while the definition still goes\nwhere the stored one went (each address keeps its scheme, host, port and path, and every field\nthat only tunes it, such as a weight or a timeout, may change; the resolver, proxy, relay and\nTLS fields may not; the headers that name the site on a server stay as stored, and a header is\nadded or renamed by writing the hidden values again); a `(hidden)` with nothing stored to keep, or in a definition that moved, is\nrefused (422) and the answer names the field. A\nrouter's key-file paths and `username` are shown to an administrator only (their own sign-in or\nan admin API token); everyone gets each router's `credentials` status.",
+        "description": "Each definition in effect, with the same fields as in `telltale.toml`, and where it comes\nfrom (ADR-069): `file`, `added` (made through the UI or API), `override` (replaces the\nconfig files' entry of the same name), or `hidden` (the files' entry is left out; listed so\nit can be brought back). `DELETE` on an override's or a hidden entry's path brings the\nfiles' version back. Credentials in a definition are not shown back, to anyone, an\nadministrator included: an upstream's `headers` values and `args` read `(hidden)` (the names\nand the number of arguments stay), and the password of the user part and every query value of\nan upstream's `url`, `proxy` and `relay`, of a list's or an alert destination's `url` and of a\nforwarded domain's servers read `(hidden)` (scheme, host, port and path stay). Writing a\ndefinition back as it was read keeps the stored value of each, while the definition still goes\nwhere the stored one went (each address keeps its scheme, host, port and path, and every field\nthat only tunes it, such as a weight or a timeout, may change; the resolver, proxy, relay and\nTLS fields may not; the headers that name the site on a server stay as stored, and a header is\nadded or renamed by writing the hidden values again); a `(hidden)` with nothing stored to keep, or in a definition that moved, is\nrefused (422) and the answer names the field. A\nrouter's key-file paths and `username` are shown to an administrator only (their own sign-in or\nan admin API token); everyone gets each router's `credentials` status. The sections only an\nadministrator changes (`access`, `agents`, `updates`, `probe`, `drill`, `clients_settings`) are\nlisted for administrators only, and a zone's `file` path is too; an agent token and the\n`telltale://config` resource see neither.",
         "operationId": "config_entries",
         "parameters": [
           {
@@ -4602,7 +4602,7 @@
           "config"
         ],
         "summary": "Change DNSSEC validation settings (DNS-011).",
-        "description": "The body has the same fields as `[dnssec]` in `telltale.toml`: `mode`, `negative_trust_anchors`,\n`aggressive_nsec`, and `prefetch`. `trust_anchors_file` stays file-only and is preserved from\nthe configuration file; trying to set or change it through the API is refused (422). Applies\nacross the cluster until reverted.",
+        "description": "The body has the same fields as `[dnssec]` in `telltale.toml`: `mode`, `negative_trust_anchors`,\n`aggressive_nsec`, and `prefetch`. `trust_anchors_file` stays file-only and is preserved from\nthe configuration file; trying to set or change it through the API is refused (422). Applies\nacross the cluster until reverted. Admins only; never for agents.",
         "operationId": "put_dnssec",
         "parameters": [
           {
@@ -4654,6 +4654,16 @@
               }
             }
           },
+          "403": {
+            "description": "Needs an administrator (never agent tokens).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "GitOps-managed, Idempotency-Key conflict, or change in progress.",
             "content": {
@@ -4701,7 +4711,7 @@
           "config"
         ],
         "summary": "Revert DNSSEC settings to the configuration file (DNS-011).",
-        "description": "Removes the stored `[dnssec]` override so the configuration file's settings (or defaults)\napply again across the cluster. Returns 404 when no override is stored.",
+        "description": "Removes the stored `[dnssec]` override so the configuration file's settings (or defaults)\napply again across the cluster. Admins only; returns 404 when no override is stored.",
         "operationId": "delete_dnssec",
         "parameters": [
           {
@@ -4739,6 +4749,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Needs an administrator (never agent tokens).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -13610,7 +13630,7 @@
           "config"
         ],
         "summary": "Authoritative zones (DNS-018).",
-        "description": "The zones from `[[zone]]` in the configuration files: TelltaleDNS answers everything under\neach one itself (NXDOMAIN for names it doesn't have), for the listed groups only when\n`groups` is set (split horizon). Read-only here; zones live in the files.",
+        "description": "The zones from `[[zone]]` in the configuration files: TelltaleDNS answers everything under\neach one itself (NXDOMAIN for names it doesn't have), for the listed groups only when\n`groups` is set (split horizon). Read-only here: `PUT /api/v1/zones/{name}` and\n`DELETE /api/v1/zones/{name}` (operator) add, replace, or hide a zone; a zone's `file` is set\nin the configuration file only.",
         "operationId": "zones",
         "responses": {
           "200": {
@@ -13632,7 +13652,7 @@
           "config"
         ],
         "summary": "Add or change an authoritative inline zone (DNS-018).",
-        "description": "The body has the same fields as `[[zone]]` in `telltale.toml` (`record`, `groups`,\n`negative_ttl`; the zone apex comes from the path). Zone `file` paths can only be set in the\nconfiguration file and are refused here (422). Applies across the cluster until removed.",
+        "description": "The body has the same fields as `[[zone]]` in `telltale.toml` (`record`, `groups`,\n`negative_ttl`; the zone apex comes from the path). Zone `file` paths can only be set in the\nconfiguration file and are refused here (422). A zone name is matched without regard to case.\nWriting a zone the configuration file defines replaces the whole zone (its `file` is dropped)\nuntil that write is deleted; deleting a zone only the file defines hides it. Every record is\nchecked as the resolver loads it before anything is stored. Applies across the cluster until\nremoved.",
         "operationId": "put_zone",
         "parameters": [
           {
@@ -13714,7 +13734,7 @@
             }
           },
           "422": {
-            "description": "A field is invalid or `file` was supplied.",
+            "description": "A field is invalid, a record wouldn't load (a value that is not of its type, a CNAME next to another record), or `file` was supplied.",
             "content": {
               "application/json": {
                 "schema": {

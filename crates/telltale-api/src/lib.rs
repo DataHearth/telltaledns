@@ -1132,12 +1132,13 @@ pub enum ManagedKind {
     OutboundProxy,
     /// REQ: API-002, DNS-011 — `[dnssec]` (`/dnssec/default`): DNSSEC validation mode, negative
     /// trust anchors, aggressive NSEC, and prefetching (`trust_anchors_file` stays file-only).
+    /// Admins only (ADR-284).
     Dnssec,
     /// REQ: API-002, DNS-019 — `[special]` (`/special/default`): built-in handling of special
     /// names (`localhost`, Firefox canary, private PTRs, CHAOS, `resolver.arpa`).
     Special,
-    /// REQ: API-002, OBS-026 — `[slo]` (`/slo-settings/default`): availability and latency SLO
-    /// targets, threshold, and budget window.
+    /// REQ: API-002, OBS-026 — `[slo]` (`/slo-settings/default`): the SLO targets for answered
+    /// queries and for latency, the threshold, and the budget window.
     Slo,
     /// REQ: API-002, OBS-019 — `[upstream_check]` (`/upstream-check/default`): sampled second
     /// opinions across upstreams.
@@ -1193,6 +1194,8 @@ impl ManagedKind {
             Self::List => Some("list"),
             Self::Forward => Some("forward"),
             Self::AlertDestination => Some("alert_destination"),
+            // REQ: OPS-004, API-002 (ADR-284) — a release index mirror's address.
+            Self::Updates => Some("updates"),
             _ => None,
         }
     }
@@ -1505,8 +1508,8 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             config_api::outbound_proxy_routes(Arc::clone(&backend), Arc::clone(&auth))
                 .route_layer(from_fn(auth::routes::require_admin)),
         )
-        // REQ: API-002 — cluster-shared admin-only settings (`[access]`, `[agents]`, `[updates]`,
-        // `[probe]`, `[drill]`, `[clients]`, `[filter]`, `[kubernetes]`): human admins only,
+        // REQ: API-002 — cluster-shared admin-only settings (`[dnssec]`, `[access]`, `[agents]`,
+        // `[updates]`, `[probe]`, `[drill]`, `[clients]`, `[filter]`, `[kubernetes]`): human admins only,
         // never for agents.
         .merge(
             config_api::admin_settings_routes(Arc::clone(&backend), Arc::clone(&auth))
@@ -2838,7 +2841,9 @@ async fn alerts_status(
 ///
 /// The zones from `[[zone]]` in the configuration files: TelltaleDNS answers everything under
 /// each one itself (NXDOMAIN for names it doesn't have), for the listed groups only when
-/// `groups` is set (split horizon). Read-only here; zones live in the files.
+/// `groups` is set (split horizon). Read-only here: `PUT /api/v1/zones/{name}` and
+/// `DELETE /api/v1/zones/{name}` (operator) add, replace, or hide a zone; a zone's `file` is set
+/// in the configuration file only.
 #[utoipa::path(get, path = "/api/v1/zones", tag = "config",
     responses((status = 200, body = Items<ZoneInfo>, description = "The result.")))]
 async fn zones(State(b): State<Shared>) -> Json<Items<ZoneInfo>> {
@@ -2908,7 +2913,10 @@ async fn forwards(State(b): State<Shared>) -> Result<impl IntoResponse, Problem>
 /// added or renamed by writing the hidden values again); a `(hidden)` with nothing stored to keep, or in a definition that moved, is
 /// refused (422) and the answer names the field. A
 /// router's key-file paths and `username` are shown to an administrator only (their own sign-in or
-/// an admin API token); everyone gets each router's `credentials` status.
+/// an admin API token); everyone gets each router's `credentials` status. The sections only an
+/// administrator changes (`access`, `agents`, `updates`, `probe`, `drill`, `clients_settings`) are
+/// listed for administrators only, and a zone's `file` path is too; an agent token and the
+/// `telltale://config` resource see neither.
 #[utoipa::path(get, path = "/api/v1/config/entries", tag = "config",
     params(EntriesQuery),
     responses((status = 200, body = Items<ConfigEntry>, description = "The entries, by kind and name.")))]
@@ -2922,7 +2930,12 @@ async fn config_entries(
     // REQ: CLU-004 (ADR-174) — a replica asks the primary for the entries: off the worker.
     let mut items = blocking(move || Ok(b.config_entries(q.kind.as_deref()))).await?;
     if !admin {
+        // REQ: API-002, AGT-004 (ADR-284) — the sections an administrator alone changes are shown
+        // to administrators alone (not to a viewer, an operator, an agent token, or the MCP
+        // `telltale://config` resource, which reads through here); a zone's `file` path too.
+        items.retain(|e| !ADMIN_ONLY_ENTRY_KINDS.contains(&e.kind.as_str()));
         items.iter_mut().for_each(redact_router);
+        items.iter_mut().for_each(redact_zone_file);
     }
     // REQ: OPS-004, FLT-004 (ADR-240) — proxy credentials are never shown back through the API or UI.
     items.iter_mut().for_each(redact_outbound_entry);
@@ -2938,6 +2951,34 @@ async fn config_entries(
         missing_nodes: Vec::new(),
         items,
     }))
+}
+
+/// REQ: API-002, AGT-004 (ADR-284) — the kinds of `GET /api/v1/config/entries` that only an
+/// administrator reads: who may use the resolver and the API (`access`, `clients_settings`), the
+/// agent guardrails (`agents`), the update mirror (`updates`), the probe targets (`probe`), and the
+/// failover drill (`drill`). Each is also written by an administrator alone.
+pub(crate) const ADMIN_ONLY_ENTRY_KINDS: [&str; 6] = [
+    "access",
+    "agents",
+    "updates",
+    "probe",
+    "drill",
+    "clients_settings",
+];
+
+/// REQ: API-002, AGT-004 (ADR-284) — a zone as a caller below admin sees it: without the path of
+/// its `file` on the host (its source still reads `file`).
+fn redact_zone_file(e: &mut ConfigEntry) {
+    if e.kind != "zone" {
+        return;
+    }
+    if let Some(o) = e
+        .definition
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        o.remove("file");
+    }
 }
 
 /// The router fields a caller below admin isn't shown: where its keys are, who it signs in as.

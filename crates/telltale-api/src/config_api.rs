@@ -164,10 +164,6 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
         )
         // REQ: API-002 — cluster-shared operator-writable settings sections and inline zones.
         .route(
-            "/api/v1/dnssec/default",
-            put(put_dnssec).delete(delete_dnssec),
-        )
-        .route(
             "/api/v1/special/default",
             put(put_special).delete(delete_special),
         )
@@ -200,6 +196,11 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
 pub(crate) fn admin_settings_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
     use axum::routing::put;
     Router::new()
+        // REQ: API-002, DNS-011 (ADR-284) — the validation mode decides what every node answers.
+        .route(
+            "/api/v1/dnssec/default",
+            put(put_dnssec).delete(delete_dnssec),
+        )
         .route(
             "/api/v1/access/default",
             put(put_access).delete(delete_access),
@@ -2237,6 +2238,13 @@ async fn put_singleton(
         Ok(i) => i,
         Err(p) => return p.into_response(),
     };
+    // REQ: API-002, OPS-009 (ADR-284) — the API and web listeners answer only the networks in
+    // `[access] allowed_networks`: a list that leaves the caller out is refused, a dry run too.
+    if kind == ManagedKind::Access
+        && let Err(e) = access_keeps_caller(&auth, &headers, &ext, &input)
+    {
+        return e.into_response();
+    }
     let request = format!("PUT {path} {}", json_of(&input));
     write(
         backend,
@@ -2249,6 +2257,42 @@ async fn put_singleton(
         Op::Managed(kind, Some(input)),
     )
     .await
+}
+
+/// REQ: API-002, OPS-009 (ADR-284) — `[access] allowed_networks` also limits who may reach the API
+/// and the web interface (by the address the connection comes from): a new list that doesn't
+/// contain the caller's own address is refused (422) with the address and what to change. A body
+/// that isn't a valid `[access]` section is left to the backend's own checks, and so is a caller
+/// whose address isn't known here.
+fn access_keeps_caller(
+    auth: &Auth,
+    headers: &HeaderMap,
+    ext: &axum::http::Extensions,
+    body: &serde_json::Value,
+) -> Result<(), Problem> {
+    let Ok(access) = serde_json::from_value::<telltale_config::AccessConfig>(body.clone()) else {
+        return Ok(());
+    };
+    let ip = match ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>() {
+        Some(c) => c.0.ip(),
+        None => remote(auth, ext, headers),
+    };
+    // An empty list is refused by the configuration's own check, with its own message.
+    if ip.is_unspecified()
+        || access.allowed_networks.is_empty()
+        || access.allowed_networks.iter().any(|n| n.contains(ip))
+    {
+        return Ok(());
+    }
+    Err(Problem::new(
+        Code::InvalidConfig,
+        format!(
+            "`allowed_networks` doesn't include your address {ip}: the API and web interface would stop answering you"
+        ),
+    )
+    .hint(format!(
+        "Add a network that contains {ip} (for example {ip}/32) to `allowed_networks`, or leave the section as it is."
+    )))
 }
 
 async fn delete_singleton(
@@ -2277,12 +2321,13 @@ async fn delete_singleton(
 /// The body has the same fields as `[dnssec]` in `telltale.toml`: `mode`, `negative_trust_anchors`,
 /// `aggressive_nsec`, and `prefetch`. `trust_anchors_file` stays file-only and is preserved from
 /// the configuration file; trying to set or change it through the API is refused (422). Applies
-/// across the cluster until reverted.
+/// across the cluster until reverted. Admins only; never for agents.
 #[utoipa::path(put, path = "/api/v1/dnssec/default", tag = "config",
     params(DryRun),
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Needs an administrator (never agent tokens)."),
         (status = 409, body = Problem, description = "GitOps-managed, Idempotency-Key conflict, or change in progress."),
         (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
         (status = 422, body = Problem, description = "A field is invalid or tries to change `trust_anchors_file`."),
@@ -2310,11 +2355,12 @@ pub(crate) async fn put_dnssec(
 /// Revert DNSSEC settings to the configuration file (DNS-011).
 ///
 /// Removes the stored `[dnssec]` override so the configuration file's settings (or defaults)
-/// apply again across the cluster. Returns 404 when no override is stored.
+/// apply again across the cluster. Admins only; returns 404 when no override is stored.
 #[utoipa::path(delete, path = "/api/v1/dnssec/default", tag = "config",
     params(DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Needs an administrator (never agent tokens)."),
         (status = 404, body = Problem, description = "No `[dnssec]` override is stored."),
         (status = 409, body = Problem, description = "GitOps-managed, Idempotency-Key conflict, or change in progress."),
         (status = 503, body = Problem, description = "Too many configuration changes are running at once."),
@@ -2644,7 +2690,7 @@ pub(crate) async fn delete_identify_settings(
 
 /// Change the alert evaluation interval (OBS-010).
 ///
-/// Sets `[alerts] interval_secs` (minimum 5 seconds, default 30) without modifying alert
+/// Sets `[alerts] interval_secs` (5 seconds to 24 hours, default 30) without modifying alert
 /// destinations or alert rules. Applies across the cluster until reverted.
 #[utoipa::path(put, path = "/api/v1/alerts/settings/default", tag = "config",
     params(DryRun),
@@ -2708,7 +2754,11 @@ pub(crate) async fn delete_alerts_settings(
 ///
 /// The body has the same fields as `[[zone]]` in `telltale.toml` (`record`, `groups`,
 /// `negative_ttl`; the zone apex comes from the path). Zone `file` paths can only be set in the
-/// configuration file and are refused here (422). Applies across the cluster until removed.
+/// configuration file and are refused here (422). A zone name is matched without regard to case.
+/// Writing a zone the configuration file defines replaces the whole zone (its `file` is dropped)
+/// until that write is deleted; deleting a zone only the file defines hides it. Every record is
+/// checked as the resolver loads it before anything is stored. Applies across the cluster until
+/// removed.
 #[utoipa::path(put, path = "/api/v1/zones/{name}", tag = "config",
     params(("name" = String, Path, description = "The zone apex, e.g. home.example.com."), DryRun),
     request_body = Object,
@@ -2716,7 +2766,7 @@ pub(crate) async fn delete_alerts_settings(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
         (status = 409, body = Problem, description = "GitOps-managed, Idempotency-Key conflict, or change in progress."),
         (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
-        (status = 422, body = Problem, description = "A field is invalid or `file` was supplied."),
+        (status = 422, body = Problem, description = "A field is invalid, a record wouldn't load (a value that is not of its type, a CNAME next to another record), or `file` was supplied."),
         (status = 503, body = Problem, description = "Too many configuration changes are running at once."),
     ))]
 pub(crate) async fn put_zone(
@@ -2782,7 +2832,9 @@ pub(crate) async fn delete_zone(
 /// Change resolver access control networks (API-002).
 ///
 /// The body has the same fields as `[access]` in `telltale.toml`: `allowed_networks` (CIDR list).
-/// Including `0.0.0.0/0` or `::/0` produces an open-resolver warning. Admins only; never for agents.
+/// Including `0.0.0.0/0` or `::/0` produces an open-resolver warning. The list also limits who may
+/// reach the API and the web interface, so one that leaves out the address of the request itself
+/// is refused (422, a dry run too). Admins only; never for agents.
 #[utoipa::path(put, path = "/api/v1/access/default", tag = "system",
     params(DryRun),
     request_body = Object,
@@ -2791,7 +2843,7 @@ pub(crate) async fn delete_zone(
         (status = 403, body = Problem, description = "Needs an administrator (never agent tokens)."),
         (status = 409, body = Problem, description = "GitOps-managed, Idempotency-Key conflict, or change in progress."),
         (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
-        (status = 422, body = Problem, description = "A CIDR is invalid or `allowed_networks` is empty."),
+        (status = 422, body = Problem, description = "A CIDR is invalid, `allowed_networks` is empty, or it doesn't include the address of this request."),
         (status = 503, body = Problem, description = "Too many configuration changes are running at once."),
     ))]
 pub(crate) async fn put_access(

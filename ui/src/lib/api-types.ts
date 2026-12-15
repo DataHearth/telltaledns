@@ -15,7 +15,9 @@ export interface paths {
         /**
          * Change resolver access control networks (API-002).
          * @description The body has the same fields as `[access]` in `telltale.toml`: `allowed_networks` (CIDR list).
-         *     Including `0.0.0.0/0` or `::/0` produces an open-resolver warning. Admins only; never for agents.
+         *     Including `0.0.0.0/0` or `::/0` produces an open-resolver warning. The list also limits who may
+         *     reach the API and the web interface, so one that leaves out the address of the request itself
+         *     is refused (422, a dry run too). Admins only; never for agents.
          */
         put: operations["put_access"];
         post?: never;
@@ -185,7 +187,7 @@ export interface paths {
         get?: never;
         /**
          * Change the alert evaluation interval (OBS-010).
-         * @description Sets `[alerts] interval_secs` (minimum 5 seconds, default 30) without modifying alert
+         * @description Sets `[alerts] interval_secs` (5 seconds to 24 hours, default 30) without modifying alert
          *     destinations or alert rules. Applies across the cluster until reverted.
          */
         put: operations["put_alerts_settings"];
@@ -1573,7 +1575,10 @@ export interface paths {
          *     added or renamed by writing the hidden values again); a `(hidden)` with nothing stored to keep, or in a definition that moved, is
          *     refused (422) and the answer names the field. A
          *     router's key-file paths and `username` are shown to an administrator only (their own sign-in or
-         *     an admin API token); everyone gets each router's `credentials` status.
+         *     an admin API token); everyone gets each router's `credentials` status. The sections only an
+         *     administrator changes (`access`, `agents`, `updates`, `probe`, `drill`, `clients_settings`) are
+         *     listed for administrators only, and a zone's `file` path is too; an agent token and the
+         *     `telltale://config` resource see neither.
          */
         get: operations["config_entries"];
         put?: never;
@@ -1691,14 +1696,14 @@ export interface paths {
          * @description The body has the same fields as `[dnssec]` in `telltale.toml`: `mode`, `negative_trust_anchors`,
          *     `aggressive_nsec`, and `prefetch`. `trust_anchors_file` stays file-only and is preserved from
          *     the configuration file; trying to set or change it through the API is refused (422). Applies
-         *     across the cluster until reverted.
+         *     across the cluster until reverted. Admins only; never for agents.
          */
         put: operations["put_dnssec"];
         post?: never;
         /**
          * Revert DNSSEC settings to the configuration file (DNS-011).
          * @description Removes the stored `[dnssec]` override so the configuration file's settings (or defaults)
-         *     apply again across the cluster. Returns 404 when no override is stored.
+         *     apply again across the cluster. Admins only; returns 404 when no override is stored.
          */
         delete: operations["delete_dnssec"];
         options?: never;
@@ -3988,7 +3993,9 @@ export interface paths {
          * Authoritative zones (DNS-018).
          * @description The zones from `[[zone]]` in the configuration files: TelltaleDNS answers everything under
          *     each one itself (NXDOMAIN for names it doesn't have), for the listed groups only when
-         *     `groups` is set (split horizon). Read-only here; zones live in the files.
+         *     `groups` is set (split horizon). Read-only here: `PUT /api/v1/zones/{name}` and
+         *     `DELETE /api/v1/zones/{name}` (operator) add, replace, or hide a zone; a zone's `file` is set
+         *     in the configuration file only.
          */
         get: operations["zones"];
         put?: never;
@@ -4011,7 +4018,11 @@ export interface paths {
          * Add or change an authoritative inline zone (DNS-018).
          * @description The body has the same fields as `[[zone]]` in `telltale.toml` (`record`, `groups`,
          *     `negative_ttl`; the zone apex comes from the path). Zone `file` paths can only be set in the
-         *     configuration file and are refused here (422). Applies across the cluster until removed.
+         *     configuration file and are refused here (422). A zone name is matched without regard to case.
+         *     Writing a zone the configuration file defines replaces the whole zone (its `file` is dropped)
+         *     until that write is deleted; deleting a zone only the file defines hides it. Every record is
+         *     checked as the resolver loads it before anything is stored. Applies across the cluster until
+         *     removed.
          */
         put: operations["put_zone"];
         post?: never;
@@ -10988,7 +10999,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A CIDR is invalid or `allowed_networks` is empty. */
+            /** @description A CIDR is invalid, `allowed_networks` is empty, or it doesn't include the address of this request. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -14452,6 +14463,15 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
+            /** @description Needs an administrator (never agent tokens). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description GitOps-managed, Idempotency-Key conflict, or change in progress. */
             409: {
                 headers: {
@@ -14521,6 +14541,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Needs an administrator (never agent tokens). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
             /** @description No `[dnssec]` override is stored. */
@@ -21152,7 +21181,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A field is invalid or `file` was supplied. */
+            /** @description A field is invalid, a record wouldn't load (a value that is not of its type, a CNAME next to another record), or `file` was supplied. */
             422: {
                 headers: {
                     [name: string]: unknown;
